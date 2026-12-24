@@ -232,9 +232,9 @@ assert json.load(sys.stdin)["count"] <= 3
   expect_exit 5 "snapshot --window-id with an unknown id" "$BIN" snapshot --window-id 999999999
   FINDER_WIN_ARGS=()
   if [ -n "$WID" ]; then FINDER_WIN_ARGS=(--window-id "$WID"); fi
-  count="$("$BIN" find --app Finder "${FINDER_WIN_ARGS[@]}" --role AXButton --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["count"])')"
+  count="$("$BIN" find --app Finder ${FINDER_WIN_ARGS[@]+"${FINDER_WIN_ARGS[@]}"} --role AXButton --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["count"])')"
   if [ "$count" -gt 1 ]; then
-    "$BIN" click --app Finder "${FINDER_WIN_ARGS[@]}" --role AXButton --json > "$TMP/amb.json" 2>&1
+    "$BIN" click --app Finder ${FINDER_WIN_ARGS[@]+"${FINDER_WIN_ARGS[@]}"} --role AXButton --json > "$TMP/amb.json" 2>&1
     rc=$?
     if [ "$rc" -eq 5 ] && python3 -c '
 import json, sys
@@ -290,11 +290,11 @@ assert first["notifications"] == ["AXValueChanged", "AXTitleChanged"], first
   fi
 
   # dry run resolves the target without acting
-  BTNCOUNT="$("$BIN" find --app Finder "${FINDER_WIN_ARGS[@]}" --role AXButton --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["count"])')"
+  BTNCOUNT="$("$BIN" find --app Finder ${FINDER_WIN_ARGS[@]+"${FINDER_WIN_ARGS[@]}"} --role AXButton --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["count"])')"
   if [ "$BTNCOUNT" -eq 0 ]; then
     echo "skip click dry-run checks: Finder has no buttons"
   else
-  if "$BIN" click --app Finder "${FINDER_WIN_ARGS[@]}" --role AXButton --index 0 --dry-run --json > "$TMP/dry-click.json" 2>&1 && python3 -c '
+  if "$BIN" click --app Finder ${FINDER_WIN_ARGS[@]+"${FINDER_WIN_ARGS[@]}"} --role AXButton --index 0 --dry-run --json > "$TMP/dry-click.json" 2>&1 && python3 -c '
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["ok"] is True and d["dry_run"] is True and d["action"] == "AXPress" and "path" in d, d
@@ -303,7 +303,7 @@ assert d["ok"] is True and d["dry_run"] is True and d["action"] == "AXPress" and
   fi
 
   printf 'DRY-RUN-CLIPBOARD' | pbcopy
-  "$BIN" paste --app Finder "${FINDER_WIN_ARGS[@]}" --text "dry run text" --dry-run --json > "$TMP/dry-paste.json" 2>&1
+  "$BIN" paste --app Finder ${FINDER_WIN_ARGS[@]+"${FINDER_WIN_ARGS[@]}"} --text "dry run text" --dry-run --json > "$TMP/dry-paste.json" 2>&1
   rc=$?
   case "$rc" in
     0) python3 -c '
@@ -315,8 +315,8 @@ assert d["ok"] is True and d["dry_run"] is True and d["payload"]["kind"] == "tex
     *) bad "paste --dry-run (exit $rc): $(cat "$TMP/dry-paste.json")" ;;
   esac
   [ "$(pbpaste)" = "DRY-RUN-CLIPBOARD" ] && ok "paste --dry-run leaves the clipboard unchanged" || bad "paste --dry-run changed the clipboard"
-  expect_exit 2 "paste --dry-run rejects a non-PNG image" "$BIN" paste --app Finder "${FINDER_WIN_ARGS[@]}" --image "$TMP/notpng.png" --dry-run
-  expect_exit 1 "paste --dry-run rejects a missing file" "$BIN" paste --app Finder "${FINDER_WIN_ARGS[@]}" --file "$TMP/missing.gif" --dry-run
+  expect_exit 2 "paste --dry-run rejects a non-PNG image" "$BIN" paste --app Finder ${FINDER_WIN_ARGS[@]+"${FINDER_WIN_ARGS[@]}"} --image "$TMP/notpng.png" --dry-run
+  expect_exit 1 "paste --dry-run rejects a missing file" "$BIN" paste --app Finder ${FINDER_WIN_ARGS[@]+"${FINDER_WIN_ARGS[@]}"} --file "$TMP/missing.gif" --dry-run
 
   # Stage 3 #4: find --json with 0 matches exits 5 and still outputs count: 0 JSON
   "$BIN" find --app Finder --identifier no-such-identifier-xyz --json > "$TMP/find-zero.json" 2>&1
