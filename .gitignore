@@ -1,0 +1,12 @@
+# build output
+.build/
+*.o
+*.swiftmodule
+DerivedData/
+
+# macOS
+.DS_Store
+
+# clipboard snapshots and local scratch
+*.pb.json
+*.tmp

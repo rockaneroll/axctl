@@ -1,0 +1,322 @@
+import Foundation
+import ApplicationServices
+
+let maxValueLength = 500
+
+// MARK: - Attribute readers
+
+func axCopy(_ element: AXUIElement, _ attribute: String) -> AnyObject? {
+    var value: AnyObject?
+    let err = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+    return err == .success ? value : nil
+}
+
+func axString(_ element: AXUIElement, _ attribute: String) -> String? {
+    guard let v = axCopy(element, attribute) else { return nil }
+    if let s = v as? String { return s }
+    if let a = v as? NSAttributedString { return a.string }
+    if let n = v as? NSNumber { return n.stringValue }
+    if let u = v as? URL { return u.absoluteString }
+    return nil
+}
+
+func axBool(_ element: AXUIElement, _ attribute: String) -> Bool? {
+    guard let v = axCopy(element, attribute) else { return nil }
+    return (v as? NSNumber)?.boolValue
+}
+
+func axChildren(_ element: AXUIElement) -> [AXUIElement] {
+    guard let v = axCopy(element, kAXChildrenAttribute) else { return [] }
+    return (v as? [AXUIElement]) ?? []
+}
+
+func axFrame(_ element: AXUIElement) -> [String: Double]? {
+    guard let posRef = axCopy(element, kAXPositionAttribute), let sizeRef = axCopy(element, kAXSizeAttribute),
+          CFGetTypeID(posRef) == AXValueGetTypeID(), CFGetTypeID(sizeRef) == AXValueGetTypeID() else { return nil }
+    var point = CGPoint.zero
+    var size = CGSize.zero
+    // Safe: type id checked above.
+    guard AXValueGetValue(posRef as! AXValue, .cgPoint, &point),
+          AXValueGetValue(sizeRef as! AXValue, .cgSize, &size) else { return nil }
+    return ["x": Double(point.x), "y": Double(point.y), "width": Double(size.width), "height": Double(size.height)]
+}
+
+func axActions(_ element: AXUIElement) -> [String] {
+    var names: CFArray?
+    guard AXUIElementCopyActionNames(element, &names) == .success, let list = names as? [String] else { return [] }
+    return list
+}
+
+func truncateValue(_ s: String) -> (String, Bool) {
+    if s.count <= maxValueLength { return (s, false) }
+    return (String(s.prefix(maxValueLength)), true)
+}
+
+// MARK: - Nodes
+
+struct AXNode {
+    let element: AXUIElement
+    let path: String
+    let depth: Int
+    let role: String?
+    let subrole: String?
+    let title: String?
+    let description: String?
+    let identifier: String?
+    let value: String?
+    let valueTruncated: Bool
+    let frame: [String: Double]?
+    let focused: Bool?
+    let enabled: Bool?
+
+    init(element: AXUIElement, path: String, depth: Int) {
+        self.element = element
+        self.path = path
+        self.depth = depth
+        role = axString(element, kAXRoleAttribute)
+        subrole = axString(element, kAXSubroleAttribute)
+        title = axString(element, kAXTitleAttribute)
+        description = axString(element, kAXDescriptionAttribute)
+        identifier = axString(element, kAXIdentifierAttribute)
+        if let v = axString(element, kAXValueAttribute) {
+            let (t, cut) = truncateValue(v)
+            value = t
+            valueTruncated = cut
+        } else {
+            value = nil
+            valueTruncated = false
+        }
+        frame = axFrame(element)
+        focused = axBool(element, kAXFocusedAttribute)
+        enabled = axBool(element, kAXEnabledAttribute)
+    }
+
+    var dictionary: [String: Any] {
+        var d: [String: Any] = ["path": path, "depth": depth]
+        d["role"] = jsonNullable(role)
+        d["subrole"] = jsonNullable(subrole)
+        d["title"] = jsonNullable(title)
+        d["description"] = jsonNullable(description)
+        d["identifier"] = jsonNullable(identifier)
+        d["value"] = jsonNullable(value)
+        if valueTruncated { d["value_truncated"] = true }
+        d["frame"] = jsonNullable(frame)
+        d["focused"] = jsonNullable(focused)
+        d["enabled"] = jsonNullable(enabled)
+        return d
+    }
+
+    var textLine: String {
+        var parts = [String(repeating: "  ", count: depth) + "[\(path)] \(role ?? "?")"]
+        if let s = subrole { parts.append("subrole=\(s)") }
+        if let s = identifier, !s.isEmpty { parts.append("id=\(s)") }
+        if let s = title, !s.isEmpty { parts.append("title=\(quote(s))") }
+        if let s = description, !s.isEmpty { parts.append("desc=\(quote(s))") }
+        if let s = value, !s.isEmpty { parts.append("value=\(quote(s.replacingOccurrences(of: "\n", with: "\\n")))\(valueTruncated ? "..." : "")") }
+        if let f = frame { parts.append("frame=\(Int(f["x"] ?? 0)),\(Int(f["y"] ?? 0)),\(Int(f["width"] ?? 0)),\(Int(f["height"] ?? 0))") }
+        if focused == true { parts.append("focused") }
+        if enabled == false { parts.append("disabled") }
+        return parts.joined(separator: " ")
+    }
+}
+
+func quote(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
+
+/// Depth-first walk. Stops at maxDepth and after maxNodes nodes.
+func walkAX(_ root: AXUIElement, rootPath: String, maxDepth: Int, maxNodes: Int) -> (nodes: [AXNode], truncated: Bool) {
+    var nodes: [AXNode] = []
+    var truncated = false
+    func visit(_ element: AXUIElement, path: String, depth: Int) {
+        if nodes.count >= maxNodes { truncated = true; return }
+        nodes.append(AXNode(element: element, path: path, depth: depth))
+        if depth >= maxDepth {
+            if !axChildren(element).isEmpty { truncated = true }
+            return
+        }
+        for (i, child) in axChildren(element).enumerated() {
+            visit(child, path: path.isEmpty ? "\(i)" : "\(path).\(i)", depth: depth + 1)
+        }
+    }
+    visit(root, path: rootPath, depth: 0)
+    return (nodes, truncated)
+}
+
+func appElement(_ app: TargetApp, manualAX: Bool = false) -> AXUIElement {
+    let element = AXUIElementCreateApplication(app.pid)
+    if manualAX && axBool(element, "AXManualAccessibility") != true {
+        _ = AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        usleep(200_000)
+    }
+    return element
+}
+
+func appWindows(_ appEl: AXUIElement) -> [AXUIElement] {
+    (axCopy(appEl, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+}
+
+/// Picks the window whose title contains the filter, or the focused/main/first window when no filter is given.
+func selectWindow(_ appEl: AXUIElement, titleFilter: String?, strict: Bool = false) throws -> (window: AXUIElement, index: Int) {
+    let windows = appWindows(appEl)
+    guard !windows.isEmpty else {
+        throw AXCtlError("the app exposes no accessibility windows", code: ExitCode.noMatch)
+    }
+    if let filter = titleFilter {
+        let matching = windows.enumerated().filter { _, w in
+            axString(w, kAXTitleAttribute)?.localizedCaseInsensitiveContains(filter) == true
+        }
+        guard !matching.isEmpty else {
+            throw AXCtlError("no window title contains \"\(filter)\"", code: ExitCode.noMatch)
+        }
+        if strict && matching.count > 1 {
+            throw AXCtlError(
+                "\(matching.count) windows match --window-title \"\(filter)\", refusing to guess; pass --window-id <id> or a more specific --window-title",
+                code: ExitCode.noMatch,
+                details: ["windows": matching.count])
+        }
+        return (matching[0].element, matching[0].offset)
+    }
+    for key in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+        if let w = axCopy(appEl, key), CFGetTypeID(w) == AXUIElementGetTypeID() {
+            let win = w as! AXUIElement
+            if let i = windows.firstIndex(where: { CFEqual($0, win) }) { return (win, i) }
+            // Some apps report a focused element that is not one of their windows.
+            if axString(win, kAXRoleAttribute) == kAXWindowRole { return (win, 0) }
+        }
+    }
+    if let i = windows.firstIndex(where: { axString($0, kAXRoleAttribute) == kAXWindowRole }) { return (windows[i], i) }
+    return (windows[0], 0)
+}
+
+func runTree(_ args: Arguments) throws {
+    try args.validate(allowedOptions: ["app", "pid", "window-id", "window-title", "max-depth", "max-nodes", "manual-ax", "json"])
+    try requireTrust()
+    let app = try resolveTargetApp(args)
+    let maxDepth = try args.int("max-depth", default: 12)
+    let maxNodes = try args.int("max-nodes", default: 5000, min: 1)
+    let selected = try resolveWindow(args, app: app)
+    let window = selected.element
+    let label = selected.label
+    let windowTitle = axString(window, kAXTitleAttribute)
+    let (nodes, truncated) = walkAX(window, rootPath: label, maxDepth: maxDepth, maxNodes: maxNodes)
+    if args.json {
+        emitJSON([
+            "ok": true,
+            "app": ["name": app.name, "pid": Int(app.pid), "bundle_id": jsonNullable(app.bundleID)],
+            "window": ["label": label, "title": jsonNullable(windowTitle), "window_id": jsonNullable(selected.windowID)],
+            "count": nodes.count,
+            "truncated": truncated,
+            "elements": nodes.map { $0.dictionary },
+        ])
+        return
+    }
+    print("app=\(app.name) pid=\(app.pid) window=\(label) title=\(quote(windowTitle ?? "")) elements=\(nodes.count)\(truncated ? " truncated" : "")")
+    for n in nodes { print(n.textLine) }
+}
+
+// MARK: - Matching
+
+struct ElementQuery {
+    let role: String?
+    let identifier: String?
+    let title: String?
+    let contains: String?
+
+    var isEmpty: Bool { role == nil && identifier == nil && title == nil && contains == nil }
+
+    static func normalizeRole(_ r: String) -> String {
+        let lower = r.lowercased()
+        return lower.hasPrefix("ax") ? lower : "ax" + lower
+    }
+
+    func matches(_ n: AXNode) -> Bool {
+        if let role = role {
+            guard let r = n.role, ElementQuery.normalizeRole(r) == ElementQuery.normalizeRole(role) else { return false }
+        }
+        if let identifier = identifier {
+            guard n.identifier == identifier else { return false }
+        }
+        if let title = title {
+            guard n.title == title else { return false }
+        }
+        if let contains = contains {
+            let haystack = [n.title, n.description, n.value, n.identifier].compactMap { $0 }
+            guard haystack.contains(where: { $0.localizedCaseInsensitiveContains(contains) }) else { return false }
+        }
+        return true
+    }
+}
+
+func queryFromArgs(_ args: Arguments) throws -> ElementQuery {
+    let q = ElementQuery(
+        role: args.value("role"),
+        identifier: args.value("identifier"),
+        title: args.value("title"),
+        contains: args.value("contains")
+    )
+    if q.isEmpty {
+        throw AXCtlError("give at least one of --role, --identifier, --title or --contains", code: ExitCode.usage)
+    }
+    return q
+}
+
+/// Resolves an element directly from a snapshot/find path such as "w0.0.1".
+func resolveElementByPath(_ path: String, roots: [(AXUIElement, String)]) throws -> AXNode {
+    let segments = path.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+    guard let rootLabel = segments.first, !rootLabel.isEmpty,
+          let root = roots.first(where: { $0.1 == rootLabel }) else {
+        throw AXCtlError("no element at path \"\(path)\"", code: ExitCode.noMatch)
+    }
+    var current = root.0
+    for seg in segments.dropFirst() {
+        guard let idx = Int(seg), idx >= 0 else {
+            throw AXCtlError("invalid element path \"\(path)\"", code: ExitCode.noMatch)
+        }
+        let children = axChildren(current)
+        guard idx < children.count else {
+            throw AXCtlError("no element at path \"\(path)\"", code: ExitCode.noMatch)
+        }
+        current = children[idx]
+    }
+    return AXNode(element: current, path: path, depth: segments.count - 1)
+}
+
+/// Searches every window of the app (or the window picked by --window-title).
+func searchApp(query: ElementQuery, roots: [(AXUIElement, String)], maxDepth: Int, maxNodes: Int) -> (hits: [AXNode], truncated: Bool) {
+    var hits: [AXNode] = []
+    var truncated = false
+    for (root, path) in roots {
+        let (nodes, wasTruncated) = walkAX(root, rootPath: path, maxDepth: maxDepth, maxNodes: maxNodes)
+        if wasTruncated { truncated = true }
+        hits.append(contentsOf: nodes.filter { query.matches($0) })
+    }
+    return (hits, truncated)
+}
+
+func runFind(_ args: Arguments) throws {
+    try args.validate(allowedOptions: ["app", "pid", "window-id", "window-title", "role", "identifier", "title", "contains", "max-depth", "max-nodes", "manual-ax", "json"])
+    try requireTrust()
+    let app = try resolveTargetApp(args)
+    let query = try queryFromArgs(args)
+    let (hits, truncated) = searchApp(query: query, roots: try searchRoots(args, app: app),
+                                          maxDepth: try args.int("max-depth", default: 40),
+                                          maxNodes: try args.int("max-nodes", default: 20000, min: 1))
+    if args.json {
+        var list: [[String: Any]] = []
+        for (i, h) in hits.enumerated() {
+            var d = h.dictionary
+            d["index"] = i
+            list.append(d)
+        }
+        emitJSON(["ok": !hits.isEmpty, "app": app.name, "count": hits.count, "truncated": truncated, "matches": list])
+        if hits.isEmpty { exit(ExitCode.noMatch) }
+        return
+    }
+    if hits.isEmpty {
+        stderrLine("axctl: no element matched" + (truncated ? " (tree search was truncated)" : ""))
+        exit(ExitCode.noMatch)
+    }
+    if truncated {
+        stderrLine("axctl: warning: tree search was truncated; results may be incomplete")
+    }
+    for (i, h) in hits.enumerated() { print("#\(i) " + h.textLine.trimmingCharacters(in: .whitespaces)) }
+}

@@ -1,0 +1,186 @@
+import AppKit
+import Foundation
+
+final class UnfocusableTextField: NSTextField {
+    override var acceptsFirstResponder: Bool { false }
+    override func becomeFirstResponder() -> Bool { false }
+}
+
+final class FixtureDelegate: NSObject, NSApplicationDelegate {
+    private var mainWindow: NSWindow!
+    private var protectedWindow: NSWindow!
+    private var statusLabel: NSTextField!
+    private var dupLabel: NSTextField!
+    private var inputA: NSTextField!
+    private var inputB: NSTextField!
+    private var unfocusableInput: UnfocusableTextField!
+    private var clickCount = 0
+    private var signalSources: [DispatchSourceSignal] = []
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        setupMenus()
+        setupMainWindow()
+        setupProtectedWindow()
+        setupSignalHandlers()
+
+        mainWindow.makeKeyAndOrderFront(nil)
+        protectedWindow.orderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        print("READY \(ProcessInfo.processInfo.processIdentifier)")
+        fflush(stdout)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
+    private func setupMenus() {
+        let mainMenu = NSMenu()
+
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+
+        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    private func setupMainWindow() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 120, y: 220, width: 460, height: 320),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "axctl Test Fixture"
+        window.setAccessibilityIdentifier("main-window")
+
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 320))
+
+        let status = NSTextField(labelWithString: "Initial Status")
+        status.frame = NSRect(x: 20, y: 270, width: 240, height: 24)
+        status.setAccessibilityIdentifier("status-label")
+        content.addSubview(status)
+        self.statusLabel = status
+
+        let toggleBtn = NSButton(title: "Toggle Status", target: self, action: #selector(toggleStatus))
+        toggleBtn.frame = NSRect(x: 280, y: 266, width: 150, height: 32)
+        toggleBtn.setAccessibilityIdentifier("toggle-btn")
+        content.addSubview(toggleBtn)
+
+        let dupStatus = NSTextField(labelWithString: "No Duplicate Clicked")
+        dupStatus.frame = NSRect(x: 20, y: 220, width: 240, height: 24)
+        dupStatus.setAccessibilityIdentifier("dup-label")
+        content.addSubview(dupStatus)
+        self.dupLabel = dupStatus
+
+        let dupBtn1 = NSButton(title: "Duplicate Action", target: self, action: #selector(firstDuplicateClicked))
+        dupBtn1.frame = NSRect(x: 20, y: 175, width: 180, height: 32)
+        dupBtn1.setAccessibilityIdentifier("dup-btn-1")
+        content.addSubview(dupBtn1)
+
+        let dupBtn2 = NSButton(title: "Duplicate Action", target: self, action: #selector(secondDuplicateClicked))
+        dupBtn2.frame = NSRect(x: 220, y: 175, width: 180, height: 32)
+        dupBtn2.setAccessibilityIdentifier("dup-btn-2")
+        content.addSubview(dupBtn2)
+
+        let fieldA = NSTextField(frame: NSRect(x: 20, y: 125, width: 410, height: 28))
+        fieldA.isEditable = true
+        fieldA.isSelectable = true
+        fieldA.stringValue = ""
+        fieldA.placeholderString = "Input A"
+        fieldA.setAccessibilityIdentifier("input-a")
+        fieldA.setAccessibilityTitle("Input A")
+        content.addSubview(fieldA)
+        self.inputA = fieldA
+
+        let fieldB = NSTextField(frame: NSRect(x: 20, y: 80, width: 410, height: 28))
+        fieldB.isEditable = true
+        fieldB.isSelectable = true
+        fieldB.stringValue = ""
+        fieldB.placeholderString = "Input B"
+        fieldB.setAccessibilityIdentifier("input-b")
+        fieldB.setAccessibilityTitle("Input B")
+        content.addSubview(fieldB)
+        self.inputB = fieldB
+
+        let noFocus = UnfocusableTextField(frame: NSRect(x: 20, y: 35, width: 410, height: 28))
+        noFocus.refusesFirstResponder = true
+        noFocus.isEditable = true
+        noFocus.isSelectable = true
+        noFocus.stringValue = "Cannot Focus"
+        noFocus.setAccessibilityIdentifier("unfocusable-input")
+        noFocus.setAccessibilityTitle("Unfocusable Input")
+        content.addSubview(noFocus)
+        self.unfocusableInput = noFocus
+
+        window.contentView = content
+        self.mainWindow = window
+    }
+
+    private func setupProtectedWindow() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 610, y: 220, width: 340, height: 160),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "axctl Protected Window"
+        window.sharingType = .none
+        window.setAccessibilityIdentifier("protected-window")
+
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 160))
+        let secret = NSTextField(labelWithString: "Protected Window Secret Text")
+        secret.frame = NSRect(x: 20, y: 68, width: 300, height: 24)
+        secret.setAccessibilityIdentifier("protected-label")
+        content.addSubview(secret)
+
+        window.contentView = content
+        self.protectedWindow = window
+    }
+
+    private func setupSignalHandlers() {
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler {
+                NSApp.terminate(nil)
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
+
+    @objc private func toggleStatus() {
+        clickCount += 1
+        statusLabel.stringValue = "Clicked \(clickCount)"
+        NSAccessibility.post(element: statusLabel!, notification: .valueChanged)
+    }
+
+    @objc private func firstDuplicateClicked() {
+        dupLabel.stringValue = "First Duplicate Clicked"
+        NSAccessibility.post(element: dupLabel!, notification: .valueChanged)
+    }
+
+    @objc private func secondDuplicateClicked() {
+        dupLabel.stringValue = "Second Duplicate Clicked"
+        NSAccessibility.post(element: dupLabel!, notification: .valueChanged)
+    }
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+let delegate = FixtureDelegate()
+app.delegate = delegate
+app.run()

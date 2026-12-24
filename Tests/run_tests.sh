@@ -1,0 +1,811 @@
+#!/usr/bin/env bash
+# Behaviour tests for axctl. Builds the binary, then checks CLI behaviour,
+# exit codes and clipboard save/restore. UI checks run only when
+# AXCTL_UI_TESTS=1 and a desktop session with Accessibility permission is available.
+set -u
+cd "$(dirname "$0")/.."
+BIN="${AXCTL_BIN:-$PWD/.build/axctl}"
+[ -x "$BIN" ] || ./scripts/build.sh >/dev/null || exit 1
+
+pass=0
+fail=0
+TMP="$(mktemp -d)"
+FIXTURE_PID=""
+cleanup() {
+  rc=$?
+  if [ -n "$FIXTURE_PID" ]; then
+    kill "$FIXTURE_PID" >/dev/null 2>&1 || true
+    wait "$FIXTURE_PID" >/dev/null 2>&1 || true
+  fi
+  "$BIN" clipboard restore "$TMP/original.pb.json" >/dev/null 2>&1 || true
+  rm -rf "$TMP"
+  exit $rc
+}
+trap cleanup EXIT
+
+# Succeeds when a snapshot file contains the given pasteboard type.
+has_type() {
+  python3 -c '
+import json, sys
+items = json.load(open(sys.argv[1]))["items"]
+sys.exit(0 if any(sys.argv[2] in item["types"] for item in items) else 1)
+' "$1" "$2"
+}
+ok() { pass=$((pass + 1)); echo "ok   $1"; }
+bad() { fail=$((fail + 1)); echo "FAIL $1"; }
+expect_exit() {
+  want="$1"; shift; label="$1"; shift
+  "$@" >/dev/null 2>&1
+  got=$?
+  if [ "$got" -eq "$want" ]; then ok "$label (exit $got)"; else bad "$label (want exit $want, got $got)"; fi
+}
+
+"$BIN" clipboard save "$TMP/original.pb.json" || { echo "cannot snapshot clipboard"; exit 1; }
+
+# Command line and exit codes
+expect_exit 2 "no command prints usage" "$BIN"
+expect_exit 0 "help" "$BIN" help
+expect_exit 0 "version" "$BIN" --version
+expect_exit 2 "unknown command" "$BIN" bogus
+expect_exit 2 "unknown option" "$BIN" windows --bogus
+expect_exit 2 "missing option value" "$BIN" tree
+expect_exit 2 "find without criteria" "$BIN" find --app Finder
+expect_exit 2 "bad integer option" "$BIN" tree --app Finder --max-depth -1
+expect_exit 2 "clipboard without file" "$BIN" clipboard save
+expect_exit 1 "clipboard restore missing file" "$BIN" clipboard restore "$TMP/missing.json"
+
+if "$BIN" windows --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["ok"] is True and isinstance(d["windows"], list)
+keys = {"window_id", "pid", "owner", "title", "bounds", "layer", "sharing_state", "sharing"}
+for w in d["windows"]:
+    assert keys <= set(w), w
+    assert set(w["bounds"]) == {"x", "y", "width", "height"}
+    if w["sharing_state"] == 0:
+        assert w["sharing"] == "none"
+print(len(d["windows"]))
+' > "$TMP/wcount" 2>&1; then ok "windows --json shape ($(cat "$TMP/wcount") windows)"; else bad "windows --json shape: $(cat "$TMP/wcount")"; fi
+
+# Clipboard round trip: text, image and file URL
+printf 'axctl test clipboard 文本' | pbcopy
+"$BIN" clipboard save "$TMP/text.pb.json"
+mode="$(stat -f '%Lp' "$TMP/text.pb.json")"
+[ "$mode" = "600" ] && ok "snapshot file mode is 0600" || bad "snapshot file mode is $mode"
+
+printf 'PNGDATA' > "$TMP/pic.png"
+osascript -e "set the clipboard to (read (POSIX file \"$TMP/pic.png\") as «class PNGf»)" >/dev/null
+"$BIN" clipboard save "$TMP/image.pb.json"
+printf 'file' > "$TMP/f.txt"
+printf 'import AppKit
+let pb = NSPasteboard.general
+pb.clearContents()
+pb.writeObjects([NSURL(fileURLWithPath: CommandLine.arguments[1])])
+' > "$TMP/setfile.swift"
+swift "$TMP/setfile.swift" "$TMP/f.txt" >/dev/null 2>&1
+"$BIN" clipboard save "$TMP/file.pb.json"
+
+pbcopy < /dev/null
+"$BIN" clipboard restore "$TMP/text.pb.json"
+[ "$(pbpaste)" = "axctl test clipboard 文本" ] && ok "clipboard text round trip" || bad "clipboard text round trip"
+
+pbcopy < /dev/null
+"$BIN" clipboard restore "$TMP/image.pb.json"
+"$BIN" clipboard save "$TMP/check-image.pb.json" >/dev/null
+has_type "$TMP/check-image.pb.json" public.png && ok "clipboard image round trip" || bad "clipboard image round trip"
+
+pbcopy < /dev/null
+"$BIN" clipboard restore "$TMP/file.pb.json"
+"$BIN" clipboard save "$TMP/check-file.pb.json" >/dev/null
+has_type "$TMP/check-file.pb.json" public.file-url && ok "clipboard file URL round trip" || bad "clipboard file URL round trip"
+
+python3 -c '
+import json, sys
+a = json.load(open(sys.argv[1]))["items"]
+' "$TMP/text.pb.json" && ok "snapshot is valid JSON" || bad "snapshot is valid JSON"
+
+# Accessibility-backed commands
+"$BIN" doctor >/dev/null 2>&1
+doc=$?
+if [ "$doc" -eq 0 ]; then
+  ok "doctor reports accessibility granted"
+  expect_exit 4 "unknown app" "$BIN" tree --app NoSuchAppXYZ123
+  if "$BIN" tree --app Finder --max-depth 3 --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["ok"] is True and d["count"] >= 1
+e = d["elements"][0]
+# A runner without an open Finder window exposes the desktop, whose role is AXScrollArea.
+assert e["role"] in ("AXWindow", "AXScrollArea"), e["role"]
+assert e["depth"] == 0 and e["path"].startswith("w"), e["path"]
+for k in ("path", "role", "subrole", "title", "description", "identifier", "value", "frame", "focused", "enabled"):
+    assert k in e, k
+'; then ok "tree --app Finder --json"; else bad "tree --app Finder --json"; fi
+  if "$BIN" find --app Finder --role AXButton --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert all(m["role"] == "AXButton" for m in d["matches"])
+assert [m["index"] for m in d["matches"]] == list(range(d["count"]))
+'; then ok "find --role filters by role"; else bad "find --role filters by role"; fi
+  expect_exit 5 "find with no match" "$BIN" find --app Finder --identifier no-such-identifier-xyz
+else
+  echo "skip accessibility checks: doctor exit $doc"
+fi
+
+# doctor reports the screen lock state
+if "$BIN" doctor --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert isinstance(d["screen_locked"], bool), d
+' && "$BIN" doctor | grep -q '^screen_locked: \(true\|false\)$'; then ok "doctor reports screen_locked"; else bad "doctor reports screen_locked"; fi
+
+# windows --pid
+FPID="$(pgrep -x Finder | head -1)"
+if [ -n "$FPID" ]; then
+  if "$BIN" windows --pid "$FPID" all --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+pid = int(sys.argv[1])
+assert all(w["pid"] == pid and "layer" in w for w in d["windows"]), d
+' "$FPID"; then ok "windows --pid filters by pid"; else bad "windows --pid filters by pid"; fi
+else
+  echo "skip windows --pid: Finder is not running"
+fi
+expect_exit 2 "windows --pid rejects a non-number" "$BIN" windows --pid abc
+if "$BIN" windows --app Finder | grep -q '^window_id=[0-9]*	layer='; then ok "windows text output starts with window_id and layer"; else
+  "$BIN" windows --app Finder | grep -q '^no windows$' && ok "windows text output (no Finder windows)" || bad "windows text output starts with window_id and layer"
+fi
+
+# paste content options are validated before anything touches the clipboard
+printf 'not a png' > "$TMP/notpng.png"
+expect_exit 2 "paste --image rejects a non-PNG file" "$BIN" paste --app Finder --image "$TMP/notpng.png"
+expect_exit 1 "paste --image with a missing file" "$BIN" paste --app Finder --image "$TMP/missing.png"
+expect_exit 1 "paste --file with a missing file" "$BIN" paste --app Finder --file "$TMP/missing.gif"
+expect_exit 2 "paste rejects two content options" "$BIN" paste --app Finder --text a --file "$TMP/f.txt"
+expect_exit 2 "paste without content" "$BIN" paste --app Finder
+
+# clipboard lock is held while another process owns it
+LOCK="$(python3 -c 'import tempfile,os; print(os.path.join(tempfile.gettempdir(), "axctl-clipboard.lock"))')"
+python3 -c '
+import fcntl, sys, time
+f = open(sys.argv[1], "a")
+fcntl.flock(f, fcntl.LOCK_EX)
+open(sys.argv[2], "w").write("locked")
+time.sleep(4)
+' "$LOCK" "$TMP/lockheld" &
+holder=$!
+for i in 1 2 3 4 5 6 7 8 9 10; do [ -f "$TMP/lockheld" ] && break; sleep 0.2; done
+start=$(date +%s)
+"$BIN" clipboard save "$TMP/locked-save.pb.json" >/dev/null 2>&1
+waited=$(( $(date +%s) - start ))
+wait $holder
+[ "$waited" -ge 2 ] && ok "clipboard save waits for the clipboard lock (${waited}s)" || bad "clipboard save did not wait for the clipboard lock (${waited}s)"
+
+# concurrent save and restore leave a consistent clipboard
+printf 'concurrent-A' | pbcopy
+"$BIN" clipboard save "$TMP/conc-a.pb.json"
+printf 'concurrent-B' | pbcopy
+"$BIN" clipboard save "$TMP/conc-b.pb.json"
+i=0
+while [ $i -lt 6 ]; do
+  "$BIN" clipboard restore "$TMP/conc-a.pb.json" >/dev/null 2>&1 &
+  "$BIN" clipboard restore "$TMP/conc-b.pb.json" >/dev/null 2>&1 &
+  "$BIN" clipboard save "$TMP/conc-check.pb.json" >/dev/null 2>&1 &
+  i=$((i + 1))
+done
+wait
+final="$(pbpaste)"
+case "$final" in concurrent-A|concurrent-B) ok "concurrent clipboard restores leave complete contents ($final)" ;; *) bad "concurrent clipboard restores mixed contents: $final" ;; esac
+python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$TMP/conc-check.pb.json" && ok "concurrent clipboard save writes valid JSON" || bad "concurrent clipboard save writes valid JSON"
+
+if [ "$doc" -eq 0 ]; then
+  if "$BIN" snapshot --app Finder --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["ok"] is True and isinstance(d["elements"], list)
+assert d["count"] == len(d["elements"]) <= 80
+assert [e["ref"] for e in d["elements"]] == ["e%d" % (i + 1) for i in range(d["count"])]
+for e in d["elements"]:
+    for k in ("ref", "path", "role", "label", "enabled", "actions"):
+        assert k in e, k
+'; then ok "snapshot --app Finder --json"; else bad "snapshot --app Finder --json"; fi
+  if "$BIN" snapshot --app Finder --max-elements 3 | grep -q '^\[e1\] AX'; then ok "snapshot text lists numbered elements"; else
+    "$BIN" snapshot --app Finder --max-elements 3 --json | grep -q '"count" : 0' && ok "snapshot text (nothing to list)" || bad "snapshot text lists numbered elements"
+  fi
+  if "$BIN" snapshot --app Finder --max-elements 3 --json | python3 -c '
+import json, sys
+assert json.load(sys.stdin)["count"] <= 3
+'; then ok "snapshot --max-elements limits the list"; else bad "snapshot --max-elements limits the list"; fi
+  WID="$("$BIN" windows --app Finder --json | python3 -c 'import json,sys; ws=json.load(sys.stdin)["windows"]; print(ws[0]["window_id"] if ws else "")')"
+  if [ -n "$WID" ]; then
+    "$BIN" snapshot --window-id "$WID" --json >/dev/null 2>&1
+    rc=$?
+    case "$rc" in 0|5) ok "snapshot --window-id targets one window (exit $rc)" ;; *) bad "snapshot --window-id targets one window (exit $rc)" ;; esac
+    if [ -n "$FPID" ]; then
+      "$BIN" tree --pid "$FPID" --max-depth 1 --json >/dev/null 2>&1
+      rc=$?
+      [ "$rc" -eq 0 ] && ok "tree --pid" || bad "tree --pid (exit $rc)"
+    fi
+  else
+    echo "skip --window-id: Finder has no on-screen window"
+  fi
+  expect_exit 5 "snapshot --window-id with an unknown id" "$BIN" snapshot --window-id 999999999
+  FINDER_WIN_ARGS=()
+  if [ -n "$WID" ]; then FINDER_WIN_ARGS=(--window-id "$WID"); fi
+  count="$("$BIN" find --app Finder "${FINDER_WIN_ARGS[@]}" --role AXButton --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["count"])')"
+  if [ "$count" -gt 1 ]; then
+    "$BIN" click --app Finder "${FINDER_WIN_ARGS[@]}" --role AXButton --json > "$TMP/amb.json" 2>&1
+    rc=$?
+    if [ "$rc" -eq 5 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d["matches"] > 1 and "refusing to guess" in d["error"]
+' "$TMP/amb.json"; then ok "click refuses ambiguous matches without --index"; else bad "click refuses ambiguous matches without --index (exit $rc): $(cat "$TMP/amb.json")"; fi
+  else
+    echo "skip click ambiguity check: Finder has $count buttons"
+  fi
+fi
+
+# watch
+expect_exit 2 "watch without --app or --pid" "$BIN" watch
+expect_exit 4 "watch with an unknown app" "$BIN" watch --app NoSuchAppXYZ123
+expect_exit 2 "watch rejects a bad timeout" "$BIN" watch --app Finder --timeout abc
+expect_exit 2 "watch rejects an unknown event name" "$BIN" watch --app Finder --events Bogus --timeout 1
+if [ "$doc" -eq 0 ]; then
+  start=$(date +%s)
+  "$BIN" watch --app Finder --timeout 1 --json > "$TMP/watch.ndjson" 2>"$TMP/watch.err"
+  rc=$?
+  elapsed=$(( $(date +%s) - start ))
+  if [ "$rc" -eq 0 ] && [ "$elapsed" -lt 10 ] && python3 -c '
+import json, sys
+lines = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+assert lines[0]["event"] == "watching", lines[0]
+assert lines[-1]["event"] == "stopped", lines[-1]
+allowed = {"AXFocusedWindowChanged", "AXFocusedUIElementChanged", "AXWindowCreated", "AXValueChanged", "AXTitleChanged", "AXUIElementDestroyed"}
+assert set(lines[0]["notifications"]) <= allowed, lines[0]
+for e in lines[1:-1]:
+    for k in ("timestamp", "pid", "notification", "role", "title", "identifier", "value", "frame"):
+        assert k in e, k
+' "$TMP/watch.ndjson"; then ok "watch --app Finder --timeout 1 --json exits 0 and prints NDJSON (${elapsed}s)"; else bad "watch --app Finder --timeout 1 --json (exit $rc, ${elapsed}s): $(cat "$TMP/watch.ndjson" "$TMP/watch.err")"; fi
+  "$BIN" watch --app Finder --timeout 1 --events AXValueChanged,AXTitleChanged --json 2> "$TMP/watch-events.err" | python3 -c '
+import json, sys
+first = json.loads(sys.stdin.readline())
+assert first["notifications"] == ["AXValueChanged", "AXTitleChanged"], first
+'
+  pipe_rc=("${PIPESTATUS[@]}")
+  events_rc=${pipe_rc[0]}
+  events_py=${pipe_rc[1]}
+  if [ "$events_py" -eq 0 ] && [ "$events_rc" -eq 0 ] && ! grep -Eq 'NSFileHandleOperationException|Terminating|Broken pipe' "$TMP/watch-events.err"; then ok "watch --events limits the notifications (watch exit $events_rc)"; else bad "watch --events limits the notifications (watch exit $events_rc, py exit $events_py): $(cat "$TMP/watch-events.err")"; fi
+
+  # a reader that closes the pipe early must not crash watch
+  "$BIN" watch --app Finder --timeout 2 --json 2> "$TMP/watch-pipe.err" | python3 -c 'import sys; sys.stdin.readline()' > /dev/null
+  pipe_rc=${PIPESTATUS[0]}
+  if [ "$pipe_rc" -eq 0 ] && ! grep -Eq 'NSFileHandleOperationException|Terminating|Broken pipe' "$TMP/watch-pipe.err"; then ok "watch exits 0 quietly when the pipe closes early"; else bad "watch broken pipe handling (exit $pipe_rc): $(cat "$TMP/watch-pipe.err")"; fi
+  "$BIN" watch --app Finder --timeout 2 2> "$TMP/watch-pipe2.err" | head -n 1 > /dev/null
+  pipe_rc=${PIPESTATUS[0]}
+  if [ "$pipe_rc" -eq 0 ] && ! grep -Eq 'NSFileHandleOperationException|Terminating|Broken pipe' "$TMP/watch-pipe2.err"; then ok "watch text output exits 0 quietly when head closes the pipe"; else bad "watch text broken pipe handling (exit $pipe_rc): $(cat "$TMP/watch-pipe2.err")"; fi
+  FPID2="$(pgrep -x Finder | head -1)"
+  if [ -n "$FPID2" ]; then
+    expect_exit 0 "watch --pid with a timeout" "$BIN" watch --pid "$FPID2" --timeout 1
+  fi
+
+  # dry run resolves the target without acting
+  BTNCOUNT="$("$BIN" find --app Finder "${FINDER_WIN_ARGS[@]}" --role AXButton --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["count"])')"
+  if [ "$BTNCOUNT" -eq 0 ]; then
+    echo "skip click dry-run checks: Finder has no buttons"
+  else
+  if "$BIN" click --app Finder "${FINDER_WIN_ARGS[@]}" --role AXButton --index 0 --dry-run --json > "$TMP/dry-click.json" 2>&1 && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is True and d["dry_run"] is True and d["action"] == "AXPress" and "path" in d, d
+' "$TMP/dry-click.json"; then ok "click --dry-run previews the target"; else bad "click --dry-run previews the target: $(cat "$TMP/dry-click.json")"; fi
+
+  fi
+
+  printf 'DRY-RUN-CLIPBOARD' | pbcopy
+  "$BIN" paste --app Finder "${FINDER_WIN_ARGS[@]}" --text "dry run text" --dry-run --json > "$TMP/dry-paste.json" 2>&1
+  rc=$?
+  case "$rc" in
+    0) python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is True and d["dry_run"] is True and d["payload"]["kind"] == "text", d
+' "$TMP/dry-paste.json" && ok "paste --dry-run previews the payload" || bad "paste --dry-run previews the payload: $(cat "$TMP/dry-paste.json")" ;;
+    6) grep -q "disabled" "$TMP/dry-paste.json" && ok "paste --dry-run reports a disabled Paste item (exit 6)" || bad "paste --dry-run exit 6: $(cat "$TMP/dry-paste.json")" ;;
+    *) bad "paste --dry-run (exit $rc): $(cat "$TMP/dry-paste.json")" ;;
+  esac
+  [ "$(pbpaste)" = "DRY-RUN-CLIPBOARD" ] && ok "paste --dry-run leaves the clipboard unchanged" || bad "paste --dry-run changed the clipboard"
+  expect_exit 2 "paste --dry-run rejects a non-PNG image" "$BIN" paste --app Finder "${FINDER_WIN_ARGS[@]}" --image "$TMP/notpng.png" --dry-run
+  expect_exit 1 "paste --dry-run rejects a missing file" "$BIN" paste --app Finder "${FINDER_WIN_ARGS[@]}" --file "$TMP/missing.gif" --dry-run
+
+  # Stage 3 #4: find --json with 0 matches exits 5 and still outputs count: 0 JSON
+  "$BIN" find --app Finder --identifier no-such-identifier-xyz --json > "$TMP/find-zero.json" 2>&1
+  rc=$?
+  if [ "$rc" -eq 5 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["count"] == 0 and d["matches"] == [] and d["ok"] is False and "truncated" in d, d
+' "$TMP/find-zero.json"; then
+    ok "stage3 #4: find --json with 0 matches exits 5 and outputs count 0 JSON"
+  else
+    bad "stage3 #4: find --json 0 matches (exit $rc): $(cat "$TMP/find-zero.json")"
+  fi
+fi
+expect_exit 2 "click --dry-run --confirm is rejected" "$BIN" click --app Finder --role AXButton --dry-run --confirm
+
+# Stage 3 #6: strict value-taking option parsing
+expect_exit 2 "stage3 #6: value option followed by known option is rejected (--text --dry-run)" "$BIN" paste --app Finder --text --dry-run
+
+# Stage 3 #7: reject unsupported options and extra positional args on every command
+expect_exit 2 "stage3 #7: clipboard restore rejects --dry-run" "$BIN" clipboard restore "$TMP/text.pb.json" --dry-run
+expect_exit 2 "stage3 #7: doctor rejects --dry-run" "$BIN" doctor --dry-run
+expect_exit 2 "stage3 #7: windows rejects --confirm" "$BIN" windows --confirm
+expect_exit 2 "stage3 #7: windows rejects extra positional" "$BIN" windows extra-arg
+expect_exit 2 "stage3 #7: tree rejects extra positional" "$BIN" tree --app Finder extra-arg
+expect_exit 2 "stage3 #7: find rejects --confirm" "$BIN" find --app Finder --role AXButton --confirm
+expect_exit 2 "stage3 #7: watch rejects --dry-run" "$BIN" watch --app Finder --timeout 1 --dry-run
+
+# Stage 3 #9: windows --app uses same app matching rules, exit 4 when not found
+expect_exit 4 "stage3 #9: windows --app unknown app exits 4" "$BIN" windows --app NoSuchAppXYZ123
+if "$BIN" windows --app com.apple.finder --json > "$TMP/win-bundle.json" 2>&1 && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is True and isinstance(d["windows"], list), d
+' "$TMP/win-bundle.json"; then
+  ok "stage3 #9: windows --app matches bundle id com.apple.finder"
+else
+  bad "stage3 #9: windows --app bundle id: $(cat "$TMP/win-bundle.json")"
+fi
+
+# Stage 3 #10: --restore-delay-ms bounded to 0..10000
+expect_exit 2 "stage3 #10: paste rejects --restore-delay-ms -1" "$BIN" paste --app Finder --text hi --restore-delay-ms -1 --dry-run
+expect_exit 2 "stage3 #10: paste rejects --restore-delay-ms 10001" "$BIN" paste --app Finder --text hi --restore-delay-ms 10001 --dry-run
+
+
+# Real AX behaviour tests against the minimal AppKit fixture app
+if [ "$doc" -eq 0 ]; then
+  FIXTURE_BIN="$TMP/axctl-fixture"
+  if swiftc -O -warnings-as-errors -framework AppKit Tests/FixtureApp/main.swift -o "$FIXTURE_BIN" 2>"$TMP/fixture-build.err"; then
+    "$FIXTURE_BIN" > "$TMP/fixture.out" 2>"$TMP/fixture.err" &
+    FIXTURE_PID=$!
+    ready=0
+    for _ in $(seq 1 50); do
+      if grep -q '^READY ' "$TMP/fixture.out" 2>/dev/null; then
+        ready=1
+        break
+      fi
+      sleep 0.2
+    done
+    # Wait briefly for both windows to register with WindowServer
+    for _ in $(seq 1 25); do
+      wcnt="$("$BIN" windows --pid "$FIXTURE_PID" --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("count", 0))' 2>/dev/null || echo 0)"
+      if [ "$wcnt" -ge 2 ]; then break; fi
+      sleep 0.2
+    done
+
+    if [ "$ready" -ne 1 ]; then
+      bad "fixture app failed to become ready: $(cat "$TMP/fixture.err")"
+    else
+      # 1. Click succeeds and changes visible text
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier toggle-btn --json > "$TMP/fix-click.json" 2>&1
+      rc=$?
+      status_val="$("$BIN" find --pid "$FIXTURE_PID" --identifier status-label --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      if [ "$rc" -eq 0 ] && [ "$status_val" = "Clicked 1" ]; then
+        ok "fixture: click updates status label (Clicked 1)"
+      else
+        bad "fixture: click updates status label (exit $rc, status=$status_val): $(cat "$TMP/fix-click.json")"
+      fi
+
+      # 2. Duplicate-name button rejects click without --index
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --title "Duplicate Action" --json > "$TMP/fix-dup.json" 2>&1
+      rc=$?
+      if [ "$rc" -eq 5 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d["matches"] == 2 and "refusing to guess" in d["error"], d
+' "$TMP/fix-dup.json"; then
+        ok "fixture: duplicate-name button rejects click without --index (exit 5)"
+      else
+        bad "fixture: duplicate-name button rejects click (exit $rc): $(cat "$TMP/fix-dup.json")"
+      fi
+
+      # 3. --index 1 selects the second duplicate button
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --title "Duplicate Action" --index 1 --json > "$TMP/fix-dup2.json" 2>&1
+      rc=$?
+      dup_val="$("$BIN" find --pid "$FIXTURE_PID" --identifier dup-label --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      if [ "$rc" -eq 0 ] && [ "$dup_val" = "Second Duplicate Clicked" ]; then
+        ok "fixture: click --index 1 presses second duplicate button"
+      else
+        bad "fixture: click --index 1 (exit $rc, dup=$dup_val): $(cat "$TMP/fix-dup2.json")"
+      fi
+
+      # 4. Paste into specific input field and restore clipboard
+      printf 'FIXTURE-CLIPBOARD-SENTINEL' | pbcopy
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --text "pasted fixture 文本" --target-identifier input-b --json > "$TMP/fix-paste.json" 2>&1
+      rc=$?
+      clip_after="$(pbpaste)"
+      val_a="$("$BIN" find --pid "$FIXTURE_PID" --identifier input-a --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      val_b="$("$BIN" find --pid "$FIXTURE_PID" --identifier input-b --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      if [ "$rc" -eq 0 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is True and d["clipboard_restored"] is True and d["restore_skipped_clipboard_changed"] is False, d
+' "$TMP/fix-paste.json" && [ "$val_b" = "pasted fixture 文本" ] && [ "$val_a" = "" ] && [ "$clip_after" = "FIXTURE-CLIPBOARD-SENTINEL" ]; then
+        ok "fixture: paste writes into target input-b and restores clipboard"
+      else
+        bad "fixture: paste into input-b (exit $rc, val_a=$val_a, val_b=$val_b, clip=$clip_after): $(cat "$TMP/fix-paste.json")"
+      fi
+
+      # 5. watch receives a real UI change event
+      "$BIN" watch --pid "$FIXTURE_PID" --max-events 1 --timeout 8 --json > "$TMP/fix-watch.ndjson" 2>"$TMP/fix-watch.err" &
+      WATCH_PID=$!
+      for _ in $(seq 1 40); do
+        if grep -q '"watching"' "$TMP/fix-watch.ndjson" 2>/dev/null; then break; fi
+        sleep 0.1
+      done
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier toggle-btn >/dev/null 2>&1
+      wait "$WATCH_PID"
+      wrc=$?
+      if [ "$wrc" -eq 0 ] && python3 -c '
+import json, sys
+lines = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+assert len(lines) >= 3, lines
+assert lines[0]["event"] == "watching", lines[0]
+assert lines[-1]["event"] == "stopped" and lines[-1]["count"] >= 1, lines[-1]
+events = lines[1:-1]
+assert any("notification" in e and e["pid"] == int(sys.argv[2]) for e in events), events
+' "$TMP/fix-watch.ndjson" "$FIXTURE_PID"; then
+        ok "fixture: watch receives real change event"
+      else
+        bad "fixture: watch receives real change event (exit $wrc): $(cat "$TMP/fix-watch.ndjson" "$TMP/fix-watch.err")"
+      fi
+
+      # 6. --window-id reads only the specified window
+      "$BIN" windows --pid "$FIXTURE_PID" --json > "$TMP/fix-windows.json" 2>&1
+      MAIN_WID="$(python3 -c 'import json,sys; ws=json.load(open(sys.argv[1]))["windows"]; print(next((w["window_id"] for w in ws if w["title"]=="axctl Test Fixture"), ""))' "$TMP/fix-windows.json")"
+      PROT_WID="$(python3 -c 'import json,sys; ws=json.load(open(sys.argv[1]))["windows"]; print(next((w["window_id"] for w in ws if w["title"]=="axctl Protected Window"), ""))' "$TMP/fix-windows.json")"
+      if [ -n "$MAIN_WID" ] && [ -n "$PROT_WID" ]         && "$BIN" snapshot --window-id "$MAIN_WID" --json > "$TMP/fix-snap-main.json" 2>&1         && "$BIN" snapshot --window-id "$PROT_WID" --json > "$TMP/fix-snap-prot.json" 2>&1         && python3 -c '
+import json, sys
+m = json.load(open(sys.argv[1]))
+p = json.load(open(sys.argv[2]))
+m_ids = {e.get("identifier") for e in m["elements"]}
+p_ids = {e.get("identifier") for e in p["elements"]}
+assert m["ok"] is True and m["window"]["window_id"] == int(sys.argv[3]), m
+assert p["ok"] is True and p["window"]["window_id"] == int(sys.argv[4]), p
+assert "toggle-btn" in m_ids and "protected-label" not in m_ids, m_ids
+assert "protected-label" in p_ids and "toggle-btn" not in p_ids, p_ids
+' "$TMP/fix-snap-main.json" "$TMP/fix-snap-prot.json" "$MAIN_WID" "$PROT_WID"; then
+        ok "fixture: --window-id reads the specified window only"
+      else
+        bad "fixture: --window-id (main=$MAIN_WID, prot=$PROT_WID): $(cat "$TMP/fix-windows.json")"
+      fi
+
+      # 7. sharingType = .none window is reported as sharing=none and readable via AX
+      if [ -n "$PROT_WID" ] && python3 -c '
+import json, sys
+ws = json.load(open(sys.argv[1]))["windows"]
+prot = next(w for w in ws if w["window_id"] == int(sys.argv[3]))
+assert prot["sharing_state"] == 0 and prot["sharing"] == "none", prot
+snap = json.load(open(sys.argv[2]))
+texts = [e.get("value") for e in snap["elements"] if e.get("identifier") == "protected-label"]
+assert texts == ["Protected Window Secret Text"], texts
+' "$TMP/fix-windows.json" "$TMP/fix-snap-prot.json" "$PROT_WID"; then
+        ok "fixture: sharingType = .none window content is readable"
+      else
+        bad "fixture: sharingType = .none window content: $(cat "$TMP/fix-windows.json" "$TMP/fix-snap-prot.json")"
+      fi
+
+      # Stage 3 #1: paste focus verification fails with exit 6 and leaves clipboard untouched
+      printf 'UNFOCUSABLE-CLIP-SENTINEL' | pbcopy
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --text "should-not-paste" --target-identifier unfocusable-input --json > "$TMP/s3-unfocus.json" 2>&1
+      rc=$?
+      clip_after="$(pbpaste)"
+      unfocus_val="$("$BIN" find --pid "$FIXTURE_PID" --identifier unfocusable-input --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      if [ "$rc" -eq 6 ] && [ "$clip_after" = "UNFOCUSABLE-CLIP-SENTINEL" ] && [ "$unfocus_val" = "Cannot Focus" ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False, d
+' "$TMP/s3-unfocus.json"; then
+        ok "stage3 #1: paste into unfocusable target exits 6 without touching clipboard"
+      else
+        bad "stage3 #1: paste unfocusable target (exit $rc, clip=$clip_after, val=$unfocus_val): $(cat "$TMP/s3-unfocus.json")"
+      fi
+
+      # Stage 3 #2: paste shares unique-match check and rejects multiple targets without --index (exit 5)
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --text "ambig" --target-role AXTextField --dry-run --json > "$TMP/s3-paste-ambig.json" 2>&1
+      rc=$?
+      if [ "$rc" -eq 5 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d.get("matches", 0) >= 2, d
+' "$TMP/s3-paste-ambig.json"; then
+        ok "stage3 #2: paste rejects multiple matching targets without --index (exit 5)"
+      else
+        bad "stage3 #2: paste ambiguous target (exit $rc): $(cat "$TMP/s3-paste-ambig.json")"
+      fi
+
+      # Stage 3 #3a: --confirm refuses piped y when there is no controlling /dev/tty (exit 1)
+      status_before="$("$BIN" find --pid "$FIXTURE_PID" --identifier status-label --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      python3 -c '
+import json, subprocess, sys
+p = subprocess.run(
+    [sys.argv[1], "click", "--pid", sys.argv[2], "--window-title", "axctl Test Fixture", "--identifier", "toggle-btn", "--confirm", "--json"],
+    input=b"y\n", stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, timeout=10
+)
+open(sys.argv[3], "wb").write(p.stdout)
+open(sys.argv[4], "wb").write(p.stderr)
+sys.exit(p.returncode)
+' "$BIN" "$FIXTURE_PID" "$TMP/s3-notty-click.json" "$TMP/s3-notty-click.err"
+      rc=$?
+      status_after="$("$BIN" find --pid "$FIXTURE_PID" --identifier status-label --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      if [ "$rc" -eq 1 ] && [ "$status_before" = "$status_after" ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d.get("aborted") is True, d
+' "$TMP/s3-notty-click.json"; then
+        ok "stage3 #3a: --confirm rejects piped y without /dev/tty (exit 1)"
+      else
+        bad "stage3 #3a: --confirm without /dev/tty (exit $rc, before=$status_before, after=$status_after): $(cat "$TMP/s3-notty-click.json" "$TMP/s3-notty-click.err")"
+      fi
+
+      # Stage 3 #3b: --stdin + --confirm without /dev/tty fails with exit 1 (no tty), NOT exit 2 (flag conflict)
+      python3 -c '
+import subprocess, sys
+p = subprocess.run(
+    [sys.argv[1], "paste", "--pid", sys.argv[2], "--window-title", "axctl Test Fixture", "--stdin", "--target-identifier", "input-a", "--confirm", "--json"],
+    input=b"piped stdin text", stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, timeout=10
+)
+open(sys.argv[3], "wb").write(p.stdout)
+open(sys.argv[4], "wb").write(p.stderr)
+sys.exit(p.returncode)
+' "$BIN" "$FIXTURE_PID" "$TMP/s3-stdin-notty.json" "$TMP/s3-stdin-notty.err"
+      rc=$?
+      if [ "$rc" -eq 1 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d.get("aborted") is True, d
+' "$TMP/s3-stdin-notty.json"; then
+        ok "stage3 #3b: paste --stdin --confirm without /dev/tty exits 1 (not exit 2)"
+      else
+        bad "stage3 #3b: paste --stdin --confirm without tty (exit $rc): $(cat "$TMP/s3-stdin-notty.json" "$TMP/s3-stdin-notty.err")"
+      fi
+
+      # Stage 3 #3c: --stdin + --confirm with real /dev/tty (pty) answered n aborts, answered y pastes stdin text
+      printf 'PTY-CLIP-SENTINEL' | pbcopy
+      python3 -c '
+import fcntl, json, os, pty, select, subprocess, sys, termios, time
+
+def run_with_pty(cmd, stdin_bytes, tty_reply):
+    master, slave = pty.openpty()
+    def setup_ctty():
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+    p = subprocess.Popen(
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=slave, preexec_fn=setup_ctty
+    )
+    os.close(slave)
+    p.stdin.write(stdin_bytes)
+    p.stdin.close()
+    buf = b""
+    sent = False
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        r, _, _ = select.select([master], [], [], 0.2)
+        if r:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf += chunk
+            if not sent and b"Proceed?" in buf:
+                os.write(master, tty_reply)
+                sent = True
+        elif p.poll() is not None:
+            break
+    out = p.stdout.read()
+    p.wait(timeout=5)
+    os.close(master)
+    return p.returncode, out, buf
+
+cmd = [sys.argv[1], "paste", "--pid", sys.argv[2], "--window-title", "axctl Test Fixture", "--stdin", "--target-identifier", "input-a", "--confirm", "--json"]
+rc_n, out_n, err_n = run_with_pty(cmd, b"should-abort", b"n\n")
+assert rc_n == 1, f"n rc={rc_n} out={out_n} err={err_n}"
+assert json.loads(out_n)["aborted"] is True, out_n
+
+rc_y, out_y, err_y = run_with_pty(cmd, b"stdin+tty ok", b"y\n")
+assert rc_y == 0, f"y rc={rc_y} out={out_y} err={err_y}"
+assert json.loads(out_y)["ok"] is True, out_y
+' "$BIN" "$FIXTURE_PID" > "$TMP/s3-pty.out" 2>&1
+      rc=$?
+      val_a_pty="$("$BIN" find --pid "$FIXTURE_PID" --identifier input-a --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      if [ "$rc" -eq 0 ] && [ "$val_a_pty" = "stdin+tty ok" ] && [ "$(pbpaste)" = "PTY-CLIP-SENTINEL" ]; then
+        ok "stage3 #3c: paste --stdin --confirm reads /dev/tty (n aborts, y pastes stdin)"
+      else
+        bad "stage3 #3c: paste --stdin --confirm pty (exit $rc, val_a=$val_a_pty): $(cat "$TMP/s3-pty.out")"
+      fi
+
+      # Stage 3 #5: truncated surfaced in find and blocks click/paste without --index
+      "$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --role AXWindow --max-depth 0 --json > "$TMP/s3-trunc-find.json" 2>&1
+      rc=$?
+      if [ "$rc" -eq 0 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is True and d["truncated"] is True, d
+' "$TMP/s3-trunc-find.json"; then
+        ok "stage3 #5a: find --json reports truncated: true"
+      else
+        bad "stage3 #5a: find truncated (exit $rc): $(cat "$TMP/s3-trunc-find.json")"
+      fi
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --role AXWindow --max-depth 0 --dry-run --json > "$TMP/s3-trunc-click.json" 2>&1
+      rc=$?
+      if [ "$rc" -eq 5 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d.get("truncated") is True, d
+' "$TMP/s3-trunc-click.json"; then
+        ok "stage3 #5b: click refuses when tree is truncated without --index (exit 5)"
+      else
+        bad "stage3 #5b: click truncated (exit $rc): $(cat "$TMP/s3-trunc-click.json")"
+      fi
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --text "x" --target-role AXWindow --max-depth 0 --dry-run --json > "$TMP/s3-trunc-paste.json" 2>&1
+      rc=$?
+      if [ "$rc" -eq 5 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d.get("truncated") is True, d
+' "$TMP/s3-trunc-paste.json"; then
+        ok "stage3 #5c: paste refuses when tree is truncated without --index (exit 5)"
+      else
+        bad "stage3 #5c: paste truncated (exit $rc): $(cat "$TMP/s3-trunc-paste.json")"
+      fi
+
+      # Stage 3 #6b: --text=--dry-run passes literal "--dry-run"
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --text=--dry-run --target-identifier input-a --dry-run --json > "$TMP/s3-eq.json" 2>&1
+      rc=$?
+      if [ "$rc" -eq 0 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is True and d["payload"]["preview"] == "--dry-run", d
+' "$TMP/s3-eq.json"; then
+        ok "stage3 #6b: --text=--dry-run accepts literal option-like text"
+      else
+        bad "stage3 #6b: --text=--dry-run (exit $rc): $(cat "$TMP/s3-eq.json")"
+      fi
+
+      # Stage 3 #8a: click and paste reject multi-window fixture app without --window-id / --window-title
+      "$BIN" click --pid "$FIXTURE_PID" --identifier toggle-btn --dry-run --json > "$TMP/s3-multiwin-click.json" 2>&1
+      rc=$?
+      if [ "$rc" -eq 5 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d.get("windows", 0) >= 2, d
+' "$TMP/s3-multiwin-click.json"; then
+        ok "stage3 #8a: click rejects multi-window app without window disambiguation (exit 5)"
+      else
+        bad "stage3 #8a: click multi-window (exit $rc): $(cat "$TMP/s3-multiwin-click.json")"
+      fi
+      "$BIN" paste --pid "$FIXTURE_PID" --text "x" --target-identifier input-a --dry-run --json > "$TMP/s3-multiwin-paste.json" 2>&1
+      rc=$?
+      if [ "$rc" -eq 5 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d.get("windows", 0) >= 2, d
+' "$TMP/s3-multiwin-paste.json"; then
+        ok "stage3 #8a: paste rejects multi-window app without window disambiguation (exit 5)"
+      else
+        bad "stage3 #8a: paste multi-window (exit $rc): $(cat "$TMP/s3-multiwin-paste.json")"
+      fi
+
+      # Stage 3 #8b: click rejects multi-app match while read-only find still warns and succeeds
+      "$FIXTURE_BIN" > "$TMP/fixture2.out" 2>"$TMP/fixture2.err" &
+      FIXTURE2_PID=$!
+      for _ in $(seq 1 30); do
+        if grep -q '^READY ' "$TMP/fixture2.out" 2>/dev/null; then break; fi
+        sleep 0.2
+      done
+      "$BIN" click --app axctl-fixture --window-title "axctl Test Fixture" --identifier toggle-btn --dry-run --json > "$TMP/s3-multiapp-click.json" 2>&1
+      rc_c=$?
+      "$BIN" find --app axctl-fixture --identifier toggle-btn --json > "$TMP/s3-multiapp-find.json" 2>"$TMP/s3-multiapp-find.err"
+      rc_f=$?
+      kill "$FIXTURE2_PID" >/dev/null 2>&1 || true
+      wait "$FIXTURE2_PID" >/dev/null 2>&1 || true
+      if [ "$rc_c" -eq 5 ] && [ "$rc_f" -eq 0 ] && grep -q "several apps match" "$TMP/s3-multiapp-find.err" && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d.get("matches", 0) >= 2, d
+' "$TMP/s3-multiapp-click.json"; then
+        ok "stage3 #8b: click rejects multi-app match (exit 5) while find warns and succeeds"
+      else
+        bad "stage3 #8b: multi-app (click=$rc_c, find=$rc_f): $(cat "$TMP/s3-multiapp-click.json" "$TMP/s3-multiapp-find.err")"
+      fi
+
+      # Stage 5: click and paste --path with mandatory verification
+      TOGGLE_PATH=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier toggle-btn --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["path"])')
+      INPUT_B_PATH=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-b --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["path"])')
+
+      # 5a: click --path without verification flag -> exit 2
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$TOGGLE_PATH" --json > "$TMP/s5-click-noverify.json" 2>&1
+      rc=$?
+      [ "$rc" -eq 2 ] && ok "stage5: click --path without verification flag exits 2" || bad "stage5: click --path without verification (exit $rc): $(cat "$TMP/s5-click-noverify.json")"
+
+      # 5b: paste --path without verification flag -> exit 2
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$INPUT_B_PATH" --text "nope" --json > "$TMP/s5-paste-noverify.json" 2>&1
+      rc=$?
+      [ "$rc" -eq 2 ] && ok "stage5: paste --path without verification flag exits 2" || bad "stage5: paste --path without verification (exit $rc): $(cat "$TMP/s5-paste-noverify.json")"
+
+      # 5c: click --path with matching check succeeds
+      BEFORE_STATUS=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier status-label --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])')
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$TOGGLE_PATH" --role AXButton --identifier toggle-btn --json > "$TMP/s5-click-ok.json" 2>&1
+      rc=$?
+      AFTER_STATUS=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier status-label --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])')
+      if [ "$rc" -eq 0 ] && [ "$BEFORE_STATUS" != "$AFTER_STATUS" ]; then
+        ok "stage5: click --path with matching verification succeeds and changes state"
+      else
+        bad "stage5: click --path ok (exit $rc, before=$BEFORE_STATUS, after=$AFTER_STATUS): $(cat "$TMP/s5-click-ok.json")"
+      fi
+
+      # 5d: click --path with mismatched check -> exit 5
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$TOGGLE_PATH" --title "Wrong Title" --json > "$TMP/s5-click-mismatch.json" 2>&1
+      rc=$?
+      [ "$rc" -eq 5 ] && ok "stage5: click --path with mismatched verification exits 5" || bad "stage5: click --path mismatch (exit $rc): $(cat "$TMP/s5-click-mismatch.json")"
+
+      # 5e: click --path with non-existent path -> exit 5
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "w0.999.999" --role AXButton --json > "$TMP/s5-click-badpath.json" 2>&1
+      rc=$?
+      [ "$rc" -eq 5 ] && ok "stage5: click --path with non-existent path exits 5" || bad "stage5: click --path badpath (exit $rc): $(cat "$TMP/s5-click-badpath.json")"
+
+      # 5f: paste --path with matching check succeeds and restores clipboard
+      printf 'STAGE5-CLIP-SENTINEL' | pbcopy
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$INPUT_B_PATH" --target-role AXTextField --target-identifier input-b --text "pasted-via-path" --json > "$TMP/s5-paste-ok.json" 2>&1
+      rc=$?
+      INPUT_B_VAL=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-b --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])')
+      CLIP_AFTER=$(pbpaste)
+      if [ "$rc" -eq 0 ] && [ "$CLIP_AFTER" = "STAGE5-CLIP-SENTINEL" ] && [[ "$INPUT_B_VAL" == *"pasted-via-path"* ]]; then
+        ok "stage5: paste --path with matching verification succeeds and restores clipboard"
+      else
+        bad "stage5: paste --path ok (exit $rc, val=$INPUT_B_VAL, clip=$CLIP_AFTER): $(cat "$TMP/s5-paste-ok.json")"
+      fi
+
+      # 5g: paste --path with mismatched check -> exit 5 and does not touch clipboard
+      printf 'STAGE5-CLIP-UNTOUCHED' | pbcopy
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$INPUT_B_PATH" --target-identifier wrong-id --text "should-not-paste" --json > "$TMP/s5-paste-mismatch.json" 2>&1
+      rc=$?
+      CLIP_AFTER2=$(pbpaste)
+      if [ "$rc" -eq 5 ] && [ "$CLIP_AFTER2" = "STAGE5-CLIP-UNTOUCHED" ]; then
+        ok "stage5: paste --path with mismatched verification exits 5 without touching clipboard"
+      else
+        bad "stage5: paste --path mismatch (exit $rc, clip=$CLIP_AFTER2): $(cat "$TMP/s5-paste-mismatch.json")"
+      fi
+    fi
+
+    kill "$FIXTURE_PID" >/dev/null 2>&1 || true
+    wait "$FIXTURE_PID" >/dev/null 2>&1 || true
+    FIXTURE_PID=""
+  else
+    bad "fixture app failed to compile: $(cat "$TMP/fixture-build.err")"
+  fi
+fi
+
+# Optional UI flow in a temporary TextEdit document
+if [ "${AXCTL_UI_TESTS:-0}" = "1" ] && [ "$doc" -eq 0 ]; then
+  if pgrep -x TextEdit >/dev/null; then
+    echo "skip UI checks: TextEdit is already running"
+  else
+    printf 'axctl ui test\n' > "$TMP/axctl-ui-test.txt"
+    open -a TextEdit "$TMP/axctl-ui-test.txt"
+    sleep 2
+    printf 'CLIPBOARD-BEFORE-PASTE' | pbcopy
+    printf 'pasted by axctl 你好' | "$BIN" paste --app TextEdit --stdin --target-role AXTextArea --json > "$TMP/paste.json" 2>&1
+    rc=$?
+    [ $rc -eq 0 ] && ok "paste into TextEdit" || bad "paste into TextEdit (exit $rc): $(cat "$TMP/paste.json")"
+    [ "$(pbpaste)" = "CLIPBOARD-BEFORE-PASTE" ] && ok "paste restores the clipboard" || bad "paste restores the clipboard"
+    value="$("$BIN" find --app TextEdit --role AXTextArea --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])')"
+    case "$value" in *"pasted by axctl 你好"*) ok "pasted text is in the TextEdit document" ;; *) bad "pasted text missing, value=$value" ;; esac
+    osascript -e 'tell application "TextEdit" to close (every document) saving no' -e 'tell application "TextEdit" to quit' >/dev/null 2>&1
+  fi
+fi
+
+echo "$pass passed, $fail failed"
+[ "$fail" -eq 0 ]
