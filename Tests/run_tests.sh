@@ -768,6 +768,28 @@ assert d["ok"] is False and d.get("matches", 0) >= 2, d
         bad "stage5: paste --path ok (exit $rc, val=$INPUT_B_VAL, clip=$CLIP_AFTER): $(cat "$TMP/s5-paste-ok.json")"
       fi
 
+      # Paste while the fixture is in the background and Finder is frontmost
+      open -a Finder >/dev/null 2>&1
+      sleep 1.5
+      front_before="$(lsappinfo info -only name "$(lsappinfo front)" 2>/dev/null | head -1)"
+      printf 'BG-CLIP-SENTINEL' | pbcopy
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --text "pasted from background" --target-identifier input-a --json > "$TMP/bg-paste.json" 2>&1
+      rc=$?
+      bg_clip="$(pbpaste)"
+      bg_val="$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-a --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      case "$front_before" in
+        *Finder*)
+          if [ "$rc" -eq 0 ] && [ "$bg_val" = "pasted from background" ] && [ "$bg_clip" = "BG-CLIP-SENTINEL" ]; then
+            ok "fixture: paste succeeds while the fixture starts in the background"
+          else
+            bad "fixture: paste while background (exit $rc, val=$bg_val, clip=$bg_clip): $(cat "$TMP/bg-paste.json")"
+          fi
+          ;;
+        *)
+          bad "fixture: could not put Finder in front before background paste (front=$front_before)"
+          ;;
+      esac
+
       # 5g: paste --path with mismatched check -> exit 5 and does not touch clipboard
       printf 'STAGE5-CLIP-UNTOUCHED' | pbcopy
       "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$INPUT_B_PATH" --target-identifier wrong-id --text "should-not-paste" --json > "$TMP/s5-paste-mismatch.json" 2>&1

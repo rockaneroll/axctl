@@ -198,11 +198,22 @@ func runClick(_ args: Arguments) throws {
 }
 
 func bringToFront(_ app: TargetApp) {
-    guard let running = NSRunningApplication(processIdentifier: app.pid) else { return }
-    if #available(macOS 14.0, *) {
-        running.activate()
-    } else {
-        running.activate(options: [.activateAllWindows])
+    if let running = NSRunningApplication(processIdentifier: app.pid) {
+        if #available(macOS 14.0, *) {
+            running.activate()
+        } else {
+            running.activate(options: [.activateAllWindows])
+        }
+    }
+    // activate() can report success without bringing a background app forward when the
+    // caller is not itself frontmost. AXFrontmost is the public Accessibility attribute
+    // that does, and the Paste menu item stays disabled until the app is frontmost.
+    let appEl = AXUIElementCreateApplication(app.pid)
+    if axBool(appEl, kAXFrontmostAttribute) == true { return }
+    AXUIElementSetAttributeValue(appEl, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    for _ in 0..<15 {
+        if axBool(appEl, kAXFrontmostAttribute) == true { return }
+        usleep(20_000)
     }
 }
 
@@ -374,6 +385,12 @@ func runPaste(_ args: Arguments) throws {
         usleep(100_000)
     }
 
+    // Menu validation can lag behind activation by about a second, so wait briefly
+    // for the Paste item to become enabled before deciding that it is disabled.
+    for _ in 0..<25 {
+        if axBool(pasteItem, kAXEnabledAttribute) != false { break }
+        usleep(100_000)
+    }
     if axBool(pasteItem, kAXEnabledAttribute) == false {
         throw AXCtlError("Paste menu item is disabled in \(app.name), so nothing was pasted", code: ExitCode.actionFailed)
     }
