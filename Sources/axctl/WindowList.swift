@@ -47,7 +47,7 @@ func listWindows(appFilter: String?, pidFilter: Int?, onScreenOnly: Bool) -> [Wi
         if let filter = appFilter, !owner.lowercased().contains(filter.lowercased()) { continue }
         if let pid = pidFilter, (entry[kCGWindowOwnerPID as String] as? Int ?? 0) != pid { continue }
         let b = entry[kCGWindowBounds as String] as? [String: Double] ?? [:]
-        let bounds = ["x": b["X"] ?? 0, "y": b["Y"] ?? 0, "width": b["Width"] ?? 0, "height": b["Height"] ?? 0]
+        let bounds: [String: Double] = ["x": b["X"] ?? 0, "y": b["Y"] ?? 0, "width": b["Width"] ?? 0, "height": b["Height"] ?? 0]
         let title = entry[kCGWindowName as String] as? String
         result.append(WindowInfo(
             id: entry[kCGWindowNumber as String] as? Int ?? 0,

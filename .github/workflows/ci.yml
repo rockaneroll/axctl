@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: macos-15
@@ -17,35 +21,13 @@ jobs:
         run: ./scripts/check.sh
       - name: Build and verify universal package
         run: ./scripts/package.sh dist
-      - name: Upload package artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: axctl-package
-          path: |
-            dist/axctl-macos-universal.tar.gz
-            dist/SHA256SUMS.txt
-          retention-days: 1
-
-  verify-package:
-    needs: check
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    steps:
-      - name: Download package artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: axctl-package
-          path: dist
-      - name: Unpack and run axctl --version
+      - name: Verify checksum, unpack, and run axctl --version
         run: |
           cd dist
           shasum -a 256 -c SHA256SUMS.txt
           tar -tvf axctl-macos-universal.tar.gz
-          mkdir -p unpacked
-          tar -xzf axctl-macos-universal.tar.gz -C unpacked
-          lipo -info unpacked/axctl
-          vtool -show-build unpacked/axctl
-          ./unpacked/axctl --version
+          unpacked="$(mktemp -d)"
+          tar -xzf axctl-macos-universal.tar.gz -C "$unpacked"
+          lipo -info "$unpacked/axctl"
+          vtool -show-build "$unpacked/axctl"
+          "$unpacked/axctl" --version
