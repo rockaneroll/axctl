@@ -31,6 +31,9 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
     private var rowNames: [String] = ["Row Alpha", "Row Beta"]
     private var slowView1: SlowChildrenView!
     private var slowView2: SlowChildrenView!
+    private var stealFocusOnClipboard = false
+    private var lastPasteboardChange = 0
+    private var clipboardWatchTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -172,6 +175,16 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
         content.addSubview(sv2)
         self.slowView2 = sv2
 
+        let clearBtn = NSButton(title: "Clear Inputs", target: self, action: #selector(clearInputs))
+        clearBtn.frame = NSRect(x: 235, y: 2, width: 100, height: 28)
+        clearBtn.setAccessibilityIdentifier("clear-inputs-btn")
+        content.addSubview(clearBtn)
+
+        let stealBtn = NSButton(title: "Toggle Focus Steal", target: self, action: #selector(toggleFocusSteal))
+        stealBtn.frame = NSRect(x: 340, y: 2, width: 110, height: 28)
+        stealBtn.setAccessibilityIdentifier("focus-steal-toggle")
+        content.addSubview(stealBtn)
+
         window.contentView = content
         self.mainWindow = window
     }
@@ -251,6 +264,31 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
     @objc private func armSlowSubtree() {
         slowView1.shouldHang = true
         slowView2.shouldHang = true
+    }
+
+    @objc private func clearInputs() {
+        inputA.stringValue = ""
+        inputB.stringValue = ""
+        mainWindow.makeFirstResponder(inputA)
+    }
+
+    @objc private func toggleFocusSteal() {
+        stealFocusOnClipboard.toggle()
+        if stealFocusOnClipboard {
+            lastPasteboardChange = NSPasteboard.general.changeCount
+            clipboardWatchTimer?.invalidate()
+            clipboardWatchTimer = Timer.scheduledTimer(withTimeInterval: 0.005, repeats: true) { [weak self] _ in
+                guard let self = self, self.stealFocusOnClipboard else { return }
+                let cc = NSPasteboard.general.changeCount
+                if cc != self.lastPasteboardChange {
+                    self.lastPasteboardChange = cc
+                    self.mainWindow.makeFirstResponder(self.inputB)
+                }
+            }
+        } else {
+            clipboardWatchTimer?.invalidate()
+            clipboardWatchTimer = nil
+        }
     }
 
     @objc private func prependRow() {

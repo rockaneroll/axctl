@@ -1046,6 +1046,40 @@ assert d["ok"] is False and d.get("incomplete") is True, d
       else
         bad "slow fixture failed to start"
       fi
+
+      # Section 4: paste re-verifies frontmost and focus right before pressing Paste
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier clear-inputs-btn --json >/dev/null 2>&1
+      printf 'S4-CLIP-SENTINEL' | pbcopy
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier focus-steal-toggle --json >/dev/null 2>&1
+      sleep 0.05
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --target-identifier input-a --text "SHOULD-NOT-PASTE" --json > "$TMP/v05-s4-paste.json" 2>&1
+      rc_s4=$?
+      s4_clip="$(pbpaste)"
+      s4_a="$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-a --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      s4_b="$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-b --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier focus-steal-toggle --json >/dev/null 2>&1
+      if [ "$rc_s4" -eq 6 ] && [ -z "$s4_a" ] && [ -z "$s4_b" ] && [ "$s4_clip" = "S4-CLIP-SENTINEL" ]; then
+        ok "paste aborts (exit 6) with both fields unchanged and clipboard restored when focus moves after clipboard write"
+      else
+        bad "paste focus-steal check (exit $rc_s4, a=$s4_a, b=$s4_b, clip=$s4_clip): $(cat "$TMP/v05-s4-paste.json")"
+      fi
+
+      # Untargeted paste also detects focus moving before Paste
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier clear-inputs-btn --json >/dev/null 2>&1
+      printf 'S4-UNTARGETED-CLIP' | pbcopy
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier focus-steal-toggle --json >/dev/null 2>&1
+      sleep 0.05
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --text "SHOULD-NOT-PASTE-2" --json > "$TMP/v05-s4-paste-untargeted.json" 2>&1
+      rc_s4u=$?
+      s4u_clip="$(pbpaste)"
+      s4u_a="$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-a --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      s4u_b="$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-b --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier focus-steal-toggle --json >/dev/null 2>&1
+      if [ "$rc_s4u" -eq 6 ] && [ -z "$s4u_a" ] && [ -z "$s4u_b" ] && [ "$s4u_clip" = "S4-UNTARGETED-CLIP" ]; then
+        ok "untargeted paste aborts (exit 6) with both fields unchanged and clipboard restored when focus moves"
+      else
+        bad "untargeted paste focus-steal check (exit $rc_s4u, a=$s4u_a, b=$s4u_b, clip=$s4u_clip): $(cat "$TMP/v05-s4-paste-untargeted.json")"
+      fi
     fi
 
     kill "$FIXTURE_PID" >/dev/null 2>&1 || true

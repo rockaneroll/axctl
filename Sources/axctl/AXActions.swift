@@ -404,7 +404,11 @@ func runPaste(_ args: Arguments) throws {
         }
     }
 
+    let lock = try ClipboardLock()
+    defer { lock.unlock() }
+
     var focusedPath: String? = nil
+    var initialFocused: AXUIElement? = nil
     if let target = targetNode {
         bringToFront(app)
         let focusErr = AXUIElementSetAttributeValue(target.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
@@ -426,6 +430,10 @@ func runPaste(_ args: Arguments) throws {
     } else {
         bringToFront(app)
         usleep(100_000)
+        if let fRef = axCopy(appEl, kAXFocusedUIElementAttribute),
+           CFGetTypeID(fRef) == AXUIElementGetTypeID() {
+            initialFocused = (fRef as! AXUIElement)
+        }
     }
 
     // Menu validation can lag behind activation by about a second, so wait briefly
@@ -438,8 +446,6 @@ func runPaste(_ args: Arguments) throws {
         throw AXCtlError("Paste menu item is disabled in \(app.name), so nothing was pasted", code: ExitCode.actionFailed)
     }
 
-    let lock = try ClipboardLock()
-    defer { lock.unlock() }
     let snapshot = snapshotPasteboard()
     var restored = false
     defer {
@@ -449,6 +455,32 @@ func runPaste(_ args: Arguments) throws {
     let writtenChange = NSPasteboard.general.changeCount
     // Give the target app a moment to notice the new pasteboard contents.
     usleep(50_000)
+    guard axBool(appEl, kAXFrontmostAttribute) == true else {
+        throw AXCtlError("target app \(app.name) is no longer frontmost; aborting paste and restoring clipboard", code: ExitCode.actionFailed)
+    }
+    if let target = targetNode {
+        guard isElementFocused(target.element, in: appEl) else {
+            throw AXCtlError(
+                "focus moved away from target [\(target.path)] before paste; aborting paste and restoring clipboard",
+                code: ExitCode.actionFailed,
+                details: ["path": target.path])
+        }
+    } else {
+        var currentFocused: AXUIElement? = nil
+        if let fRef = axCopy(appEl, kAXFocusedUIElementAttribute),
+           CFGetTypeID(fRef) == AXUIElementGetTypeID() {
+            currentFocused = (fRef as! AXUIElement)
+        }
+        let unchanged: Bool
+        if let initial = initialFocused, let current = currentFocused {
+            unchanged = CFEqual(initial, current)
+        } else {
+            unchanged = (initialFocused == nil && currentFocused == nil)
+        }
+        guard unchanged else {
+            throw AXCtlError("focused element changed in \(app.name) before paste; aborting paste and restoring clipboard", code: ExitCode.actionFailed)
+        }
+    }
     if axBool(pasteItem, kAXEnabledAttribute) == false {
         throw AXCtlError("Paste menu item is disabled in \(app.name), so nothing was pasted", code: ExitCode.actionFailed)
     }
