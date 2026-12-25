@@ -305,20 +305,32 @@ assert d["ok"] is True and d["dry_run"] is True and d["action"] == "AXPress" and
   printf 'DRY-RUN-CLIPBOARD' | pbcopy
   "$BIN" paste --app Finder ${FINDER_WIN_ARGS[@]+"${FINDER_WIN_ARGS[@]}"} --text "dry run text" --dry-run --json > "$TMP/dry-paste.json" 2>&1
   rc=$?
-  case "$rc" in
-    0) python3 -c '
+  # Expected result is fixed by whether Finder is frontmost and whether its Paste item is enabled:
+  # exit 6 only when Finder is frontmost and Paste is disabled; otherwise exit 0 with a preview.
+  finder_front="$(lsappinfo info -only name "$(lsappinfo front)" 2>/dev/null | head -1)"
+  case "$finder_front" in *Finder*) finder_frontmost=True ;; *) finder_frontmost=False ;; esac
+  if python3 -c '
 import json, sys
+rc = int(sys.argv[2])
+frontmost = sys.argv[3] == "True"
 d = json.load(open(sys.argv[1]))
-assert d["ok"] is True and d["dry_run"] is True and d["payload"]["kind"] == "text", d
-' "$TMP/dry-paste.json" && ok "paste --dry-run previews the payload" || bad "paste --dry-run previews the payload: $(cat "$TMP/dry-paste.json")" ;;
-    6) grep -q "disabled" "$TMP/dry-paste.json" && ok "paste --dry-run reports a disabled Paste item (exit 6)" || bad "paste --dry-run exit 6: $(cat "$TMP/dry-paste.json")" ;;
-    *) bad "paste --dry-run (exit $rc): $(cat "$TMP/dry-paste.json")" ;;
-  esac
+assert isinstance(d["app_frontmost"], bool) and d["app_frontmost"] is frontmost, d
+assert isinstance(d["menu_item_enabled"], bool), d
+if frontmost and d["menu_item_enabled"] is False:
+    assert rc == 6 and d["ok"] is False and d["exit_code"] == 6, (rc, d)
+else:
+    assert rc == 0 and d["ok"] is True and d["dry_run"] is True and d["payload"]["kind"] == "text", (rc, d)
+print("frontmost=%s menu_item_enabled=%s exit=%d" % (d["app_frontmost"], d["menu_item_enabled"], rc))
+' "$TMP/dry-paste.json" "$rc" "$finder_frontmost" > "$TMP/dry-paste.check" 2>&1; then
+    ok "paste --dry-run matches the expected result for Finder ($(cat "$TMP/dry-paste.check"))"
+  else
+    bad "paste --dry-run for Finder (exit $rc, front=$finder_front): $(cat "$TMP/dry-paste.json") $(cat "$TMP/dry-paste.check")"
+  fi
   [ "$(pbpaste)" = "DRY-RUN-CLIPBOARD" ] && ok "paste --dry-run leaves the clipboard unchanged" || bad "paste --dry-run changed the clipboard"
   expect_exit 2 "paste --dry-run rejects a non-PNG image" "$BIN" paste --app Finder ${FINDER_WIN_ARGS[@]+"${FINDER_WIN_ARGS[@]}"} --image "$TMP/notpng.png" --dry-run
   expect_exit 1 "paste --dry-run rejects a missing file" "$BIN" paste --app Finder ${FINDER_WIN_ARGS[@]+"${FINDER_WIN_ARGS[@]}"} --file "$TMP/missing.gif" --dry-run
 
-  # Stage 3 #4: find --json with 0 matches exits 5 and still outputs count: 0 JSON
+  # find --json with 0 matches exits 5 and still outputs count: 0 JSON
   "$BIN" find --app Finder --identifier no-such-identifier-xyz --json > "$TMP/find-zero.json" 2>&1
   rc=$?
   if [ "$rc" -eq 5 ] && python3 -c '
@@ -326,40 +338,40 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["count"] == 0 and d["matches"] == [] and d["ok"] is False and "truncated" in d, d
 ' "$TMP/find-zero.json"; then
-    ok "stage3 #4: find --json with 0 matches exits 5 and outputs count 0 JSON"
+    ok "find --json with 0 matches exits 5 and outputs count 0 JSON"
   else
-    bad "stage3 #4: find --json 0 matches (exit $rc): $(cat "$TMP/find-zero.json")"
+    bad "find --json 0 matches (exit $rc): $(cat "$TMP/find-zero.json")"
   fi
 fi
 expect_exit 2 "click --dry-run --confirm is rejected" "$BIN" click --app Finder --role AXButton --dry-run --confirm
 
-# Stage 3 #6: strict value-taking option parsing
-expect_exit 2 "stage3 #6: value option followed by known option is rejected (--text --dry-run)" "$BIN" paste --app Finder --text --dry-run
+# strict value-taking option parsing
+expect_exit 2 "value option followed by known option is rejected (--text --dry-run)" "$BIN" paste --app Finder --text --dry-run
 
-# Stage 3 #7: reject unsupported options and extra positional args on every command
-expect_exit 2 "stage3 #7: clipboard restore rejects --dry-run" "$BIN" clipboard restore "$TMP/text.pb.json" --dry-run
-expect_exit 2 "stage3 #7: doctor rejects --dry-run" "$BIN" doctor --dry-run
-expect_exit 2 "stage3 #7: windows rejects --confirm" "$BIN" windows --confirm
-expect_exit 2 "stage3 #7: windows rejects extra positional" "$BIN" windows extra-arg
-expect_exit 2 "stage3 #7: tree rejects extra positional" "$BIN" tree --app Finder extra-arg
-expect_exit 2 "stage3 #7: find rejects --confirm" "$BIN" find --app Finder --role AXButton --confirm
-expect_exit 2 "stage3 #7: watch rejects --dry-run" "$BIN" watch --app Finder --timeout 1 --dry-run
+# reject unsupported options and extra positional args on every command
+expect_exit 2 "clipboard restore rejects --dry-run" "$BIN" clipboard restore "$TMP/text.pb.json" --dry-run
+expect_exit 2 "doctor rejects --dry-run" "$BIN" doctor --dry-run
+expect_exit 2 "windows rejects --confirm" "$BIN" windows --confirm
+expect_exit 2 "windows rejects extra positional" "$BIN" windows extra-arg
+expect_exit 2 "tree rejects extra positional" "$BIN" tree --app Finder extra-arg
+expect_exit 2 "find rejects --confirm" "$BIN" find --app Finder --role AXButton --confirm
+expect_exit 2 "watch rejects --dry-run" "$BIN" watch --app Finder --timeout 1 --dry-run
 
-# Stage 3 #9: windows --app uses same app matching rules, exit 4 when not found
-expect_exit 4 "stage3 #9: windows --app unknown app exits 4" "$BIN" windows --app NoSuchAppXYZ123
+# windows --app uses same app matching rules, exit 4 when not found
+expect_exit 4 "windows --app unknown app exits 4" "$BIN" windows --app NoSuchAppXYZ123
 if "$BIN" windows --app com.apple.finder --json > "$TMP/win-bundle.json" 2>&1 && python3 -c '
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["ok"] is True and isinstance(d["windows"], list), d
 ' "$TMP/win-bundle.json"; then
-  ok "stage3 #9: windows --app matches bundle id com.apple.finder"
+  ok "windows --app matches bundle id com.apple.finder"
 else
-  bad "stage3 #9: windows --app bundle id: $(cat "$TMP/win-bundle.json")"
+  bad "windows --app bundle id: $(cat "$TMP/win-bundle.json")"
 fi
 
-# Stage 3 #10: --restore-delay-ms bounded to 0..10000
-expect_exit 2 "stage3 #10: paste rejects --restore-delay-ms -1" "$BIN" paste --app Finder --text hi --restore-delay-ms -1 --dry-run
-expect_exit 2 "stage3 #10: paste rejects --restore-delay-ms 10001" "$BIN" paste --app Finder --text hi --restore-delay-ms 10001 --dry-run
+# --restore-delay-ms bounded to 0..10000
+expect_exit 2 "paste rejects --restore-delay-ms -1" "$BIN" paste --app Finder --text hi --restore-delay-ms -1 --dry-run
+expect_exit 2 "paste rejects --restore-delay-ms 10001" "$BIN" paste --app Finder --text hi --restore-delay-ms 10001 --dry-run
 
 
 # Real AX behaviour tests against the minimal AppKit fixture app
@@ -495,7 +507,7 @@ assert texts == ["Protected Window Secret Text"], texts
         bad "fixture: sharingType = .none window content: $(cat "$TMP/fix-windows.json" "$TMP/fix-snap-prot.json")"
       fi
 
-      # Stage 3 #1: paste focus verification fails with exit 6 and leaves clipboard untouched
+      # paste focus verification fails with exit 6 and leaves clipboard untouched
       printf 'UNFOCUSABLE-CLIP-SENTINEL' | pbcopy
       "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --text "should-not-paste" --target-identifier unfocusable-input --json > "$TMP/s3-unfocus.json" 2>&1
       rc=$?
@@ -506,12 +518,12 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["ok"] is False, d
 ' "$TMP/s3-unfocus.json"; then
-        ok "stage3 #1: paste into unfocusable target exits 6 without touching clipboard"
+        ok "paste into unfocusable target exits 6 without touching clipboard"
       else
-        bad "stage3 #1: paste unfocusable target (exit $rc, clip=$clip_after, val=$unfocus_val): $(cat "$TMP/s3-unfocus.json")"
+        bad "paste unfocusable target (exit $rc, clip=$clip_after, val=$unfocus_val): $(cat "$TMP/s3-unfocus.json")"
       fi
 
-      # Stage 3 #2: paste shares unique-match check and rejects multiple targets without --index (exit 5)
+      # paste shares unique-match check and rejects multiple targets without --index (exit 5)
       "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --text "ambig" --target-role AXTextField --dry-run --json > "$TMP/s3-paste-ambig.json" 2>&1
       rc=$?
       if [ "$rc" -eq 5 ] && python3 -c '
@@ -519,12 +531,12 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["ok"] is False and d.get("matches", 0) >= 2, d
 ' "$TMP/s3-paste-ambig.json"; then
-        ok "stage3 #2: paste rejects multiple matching targets without --index (exit 5)"
+        ok "paste rejects multiple matching targets without --index (exit 5)"
       else
-        bad "stage3 #2: paste ambiguous target (exit $rc): $(cat "$TMP/s3-paste-ambig.json")"
+        bad "paste ambiguous target (exit $rc): $(cat "$TMP/s3-paste-ambig.json")"
       fi
 
-      # Stage 3 #3a: --confirm refuses piped y when there is no controlling /dev/tty (exit 1)
+      # --confirm refuses piped y when there is no controlling /dev/tty (exit 1)
       status_before="$("$BIN" find --pid "$FIXTURE_PID" --identifier status-label --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
       python3 -c '
 import json, subprocess, sys
@@ -543,12 +555,12 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["ok"] is False and d.get("aborted") is True, d
 ' "$TMP/s3-notty-click.json"; then
-        ok "stage3 #3a: --confirm rejects piped y without /dev/tty (exit 1)"
+        ok "--confirm rejects piped y without /dev/tty (exit 1)"
       else
-        bad "stage3 #3a: --confirm without /dev/tty (exit $rc, before=$status_before, after=$status_after): $(cat "$TMP/s3-notty-click.json" "$TMP/s3-notty-click.err")"
+        bad "--confirm without /dev/tty (exit $rc, before=$status_before, after=$status_after): $(cat "$TMP/s3-notty-click.json" "$TMP/s3-notty-click.err")"
       fi
 
-      # Stage 3 #3b: --stdin + --confirm without /dev/tty fails with exit 1 (no tty), NOT exit 2 (flag conflict)
+      # --stdin + --confirm without /dev/tty fails with exit 1 (no tty), NOT exit 2 (flag conflict)
       python3 -c '
 import subprocess, sys
 p = subprocess.run(
@@ -565,12 +577,12 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["ok"] is False and d.get("aborted") is True, d
 ' "$TMP/s3-stdin-notty.json"; then
-        ok "stage3 #3b: paste --stdin --confirm without /dev/tty exits 1 (not exit 2)"
+        ok "paste --stdin --confirm without /dev/tty exits 1 (not exit 2)"
       else
-        bad "stage3 #3b: paste --stdin --confirm without tty (exit $rc): $(cat "$TMP/s3-stdin-notty.json" "$TMP/s3-stdin-notty.err")"
+        bad "paste --stdin --confirm without tty (exit $rc): $(cat "$TMP/s3-stdin-notty.json" "$TMP/s3-stdin-notty.err")"
       fi
 
-      # Stage 3 #3c: --stdin + --confirm with real /dev/tty (pty) answered n aborts, answered y pastes stdin text
+      # --stdin + --confirm with real /dev/tty (pty) answered n aborts, answered y pastes stdin text
       printf 'PTY-CLIP-SENTINEL' | pbcopy
       python3 -c '
 import fcntl, json, os, pty, select, subprocess, sys, termios, time
@@ -621,12 +633,12 @@ assert json.loads(out_y)["ok"] is True, out_y
       rc=$?
       val_a_pty="$("$BIN" find --pid "$FIXTURE_PID" --identifier input-a --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
       if [ "$rc" -eq 0 ] && [ "$val_a_pty" = "stdin+tty ok" ] && [ "$(pbpaste)" = "PTY-CLIP-SENTINEL" ]; then
-        ok "stage3 #3c: paste --stdin --confirm reads /dev/tty (n aborts, y pastes stdin)"
+        ok "paste --stdin --confirm reads /dev/tty (n aborts, y pastes stdin)"
       else
-        bad "stage3 #3c: paste --stdin --confirm pty (exit $rc, val_a=$val_a_pty): $(cat "$TMP/s3-pty.out")"
+        bad "paste --stdin --confirm pty (exit $rc, val_a=$val_a_pty): $(cat "$TMP/s3-pty.out")"
       fi
 
-      # Stage 3 #5: truncated surfaced in find and blocks click/paste without --index
+      # truncated surfaced in find and blocks click/paste without --index
       "$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --role AXWindow --max-depth 0 --json > "$TMP/s3-trunc-find.json" 2>&1
       rc=$?
       if [ "$rc" -eq 0 ] && python3 -c '
@@ -634,9 +646,9 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["ok"] is True and d["truncated"] is True, d
 ' "$TMP/s3-trunc-find.json"; then
-        ok "stage3 #5a: find --json reports truncated: true"
+        ok "find --json reports truncated: true"
       else
-        bad "stage3 #5a: find truncated (exit $rc): $(cat "$TMP/s3-trunc-find.json")"
+        bad "find truncated (exit $rc): $(cat "$TMP/s3-trunc-find.json")"
       fi
       "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --role AXWindow --max-depth 0 --dry-run --json > "$TMP/s3-trunc-click.json" 2>&1
       rc=$?
@@ -645,9 +657,9 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["ok"] is False and d.get("truncated") is True, d
 ' "$TMP/s3-trunc-click.json"; then
-        ok "stage3 #5b: click refuses when tree is truncated without --index (exit 5)"
+        ok "click refuses when tree is truncated without --index (exit 5)"
       else
-        bad "stage3 #5b: click truncated (exit $rc): $(cat "$TMP/s3-trunc-click.json")"
+        bad "click truncated (exit $rc): $(cat "$TMP/s3-trunc-click.json")"
       fi
       "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --text "x" --target-role AXWindow --max-depth 0 --dry-run --json > "$TMP/s3-trunc-paste.json" 2>&1
       rc=$?
@@ -656,12 +668,12 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["ok"] is False and d.get("truncated") is True, d
 ' "$TMP/s3-trunc-paste.json"; then
-        ok "stage3 #5c: paste refuses when tree is truncated without --index (exit 5)"
+        ok "paste refuses when tree is truncated without --index (exit 5)"
       else
-        bad "stage3 #5c: paste truncated (exit $rc): $(cat "$TMP/s3-trunc-paste.json")"
+        bad "paste truncated (exit $rc): $(cat "$TMP/s3-trunc-paste.json")"
       fi
 
-      # Stage 3 #6b: --text=--dry-run passes literal "--dry-run"
+      # --text=--dry-run passes literal "--dry-run"
       "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --text=--dry-run --target-identifier input-a --dry-run --json > "$TMP/s3-eq.json" 2>&1
       rc=$?
       if [ "$rc" -eq 0 ] && python3 -c '
@@ -669,12 +681,12 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["ok"] is True and d["payload"]["preview"] == "--dry-run", d
 ' "$TMP/s3-eq.json"; then
-        ok "stage3 #6b: --text=--dry-run accepts literal option-like text"
+        ok "--text=--dry-run accepts literal option-like text"
       else
-        bad "stage3 #6b: --text=--dry-run (exit $rc): $(cat "$TMP/s3-eq.json")"
+        bad "--text=--dry-run (exit $rc): $(cat "$TMP/s3-eq.json")"
       fi
 
-      # Stage 3 #8a: click and paste reject multi-window fixture app without --window-id / --window-title
+      # click and paste reject multi-window fixture app without --window-id / --window-title
       "$BIN" click --pid "$FIXTURE_PID" --identifier toggle-btn --dry-run --json > "$TMP/s3-multiwin-click.json" 2>&1
       rc=$?
       if [ "$rc" -eq 5 ] && python3 -c '
@@ -682,9 +694,9 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["ok"] is False and d.get("windows", 0) >= 2, d
 ' "$TMP/s3-multiwin-click.json"; then
-        ok "stage3 #8a: click rejects multi-window app without window disambiguation (exit 5)"
+        ok "click rejects multi-window app without window disambiguation (exit 5)"
       else
-        bad "stage3 #8a: click multi-window (exit $rc): $(cat "$TMP/s3-multiwin-click.json")"
+        bad "click multi-window (exit $rc): $(cat "$TMP/s3-multiwin-click.json")"
       fi
       "$BIN" paste --pid "$FIXTURE_PID" --text "x" --target-identifier input-a --dry-run --json > "$TMP/s3-multiwin-paste.json" 2>&1
       rc=$?
@@ -693,12 +705,12 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["ok"] is False and d.get("windows", 0) >= 2, d
 ' "$TMP/s3-multiwin-paste.json"; then
-        ok "stage3 #8a: paste rejects multi-window app without window disambiguation (exit 5)"
+        ok "paste rejects multi-window app without window disambiguation (exit 5)"
       else
-        bad "stage3 #8a: paste multi-window (exit $rc): $(cat "$TMP/s3-multiwin-paste.json")"
+        bad "paste multi-window (exit $rc): $(cat "$TMP/s3-multiwin-paste.json")"
       fi
 
-      # Stage 3 #8b: click rejects multi-app match while read-only find still warns and succeeds
+      # click rejects multi-app match while read-only find still warns and succeeds
       "$FIXTURE_BIN" > "$TMP/fixture2.out" 2>"$TMP/fixture2.err" &
       FIXTURE2_PID=$!
       for _ in $(seq 1 30); do
@@ -716,56 +728,56 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["ok"] is False and d.get("matches", 0) >= 2, d
 ' "$TMP/s3-multiapp-click.json"; then
-        ok "stage3 #8b: click rejects multi-app match (exit 5) while find warns and succeeds"
+        ok "click rejects multi-app match (exit 5) while find warns and succeeds"
       else
-        bad "stage3 #8b: multi-app (click=$rc_c, find=$rc_f): $(cat "$TMP/s3-multiapp-click.json" "$TMP/s3-multiapp-find.err")"
+        bad "multi-app (click=$rc_c, find=$rc_f): $(cat "$TMP/s3-multiapp-click.json" "$TMP/s3-multiapp-find.err")"
       fi
 
-      # Stage 5: click and paste --path with mandatory verification
+      # click and paste --path with mandatory verification
       TOGGLE_PATH=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier toggle-btn --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["path"])')
       INPUT_B_PATH=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-b --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["path"])')
 
-      # 5a: click --path without verification flag -> exit 2
+      # click --path without a verification flag exits 2
       "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$TOGGLE_PATH" --json > "$TMP/s5-click-noverify.json" 2>&1
       rc=$?
-      [ "$rc" -eq 2 ] && ok "stage5: click --path without verification flag exits 2" || bad "stage5: click --path without verification (exit $rc): $(cat "$TMP/s5-click-noverify.json")"
+      [ "$rc" -eq 2 ] && ok "click --path without verification flag exits 2" || bad "click --path without verification (exit $rc): $(cat "$TMP/s5-click-noverify.json")"
 
-      # 5b: paste --path without verification flag -> exit 2
+      # paste --path without a verification flag exits 2
       "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$INPUT_B_PATH" --text "nope" --json > "$TMP/s5-paste-noverify.json" 2>&1
       rc=$?
-      [ "$rc" -eq 2 ] && ok "stage5: paste --path without verification flag exits 2" || bad "stage5: paste --path without verification (exit $rc): $(cat "$TMP/s5-paste-noverify.json")"
+      [ "$rc" -eq 2 ] && ok "paste --path without verification flag exits 2" || bad "paste --path without verification (exit $rc): $(cat "$TMP/s5-paste-noverify.json")"
 
-      # 5c: click --path with matching check succeeds
+      # click --path with a matching verification succeeds
       BEFORE_STATUS=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier status-label --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])')
       "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$TOGGLE_PATH" --role AXButton --identifier toggle-btn --json > "$TMP/s5-click-ok.json" 2>&1
       rc=$?
       AFTER_STATUS=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier status-label --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])')
       if [ "$rc" -eq 0 ] && [ "$BEFORE_STATUS" != "$AFTER_STATUS" ]; then
-        ok "stage5: click --path with matching verification succeeds and changes state"
+        ok "click --path with matching verification succeeds and changes state"
       else
-        bad "stage5: click --path ok (exit $rc, before=$BEFORE_STATUS, after=$AFTER_STATUS): $(cat "$TMP/s5-click-ok.json")"
+        bad "click --path ok (exit $rc, before=$BEFORE_STATUS, after=$AFTER_STATUS): $(cat "$TMP/s5-click-ok.json")"
       fi
 
-      # 5d: click --path with mismatched check -> exit 5
+      # click --path with a mismatched verification exits 5
       "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$TOGGLE_PATH" --title "Wrong Title" --json > "$TMP/s5-click-mismatch.json" 2>&1
       rc=$?
-      [ "$rc" -eq 5 ] && ok "stage5: click --path with mismatched verification exits 5" || bad "stage5: click --path mismatch (exit $rc): $(cat "$TMP/s5-click-mismatch.json")"
+      [ "$rc" -eq 5 ] && ok "click --path with mismatched verification exits 5" || bad "click --path mismatch (exit $rc): $(cat "$TMP/s5-click-mismatch.json")"
 
-      # 5e: click --path with non-existent path -> exit 5
+      # click --path with a non-existent path exits 5
       "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "w0.999.999" --role AXButton --json > "$TMP/s5-click-badpath.json" 2>&1
       rc=$?
-      [ "$rc" -eq 5 ] && ok "stage5: click --path with non-existent path exits 5" || bad "stage5: click --path badpath (exit $rc): $(cat "$TMP/s5-click-badpath.json")"
+      [ "$rc" -eq 5 ] && ok "click --path with non-existent path exits 5" || bad "click --path badpath (exit $rc): $(cat "$TMP/s5-click-badpath.json")"
 
-      # 5f: paste --path with matching check succeeds and restores clipboard
+      # paste --path with a matching verification succeeds and restores the clipboard
       printf 'STAGE5-CLIP-SENTINEL' | pbcopy
       "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$INPUT_B_PATH" --target-role AXTextField --target-identifier input-b --text "pasted-via-path" --json > "$TMP/s5-paste-ok.json" 2>&1
       rc=$?
       INPUT_B_VAL=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-b --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])')
       CLIP_AFTER=$(pbpaste)
       if [ "$rc" -eq 0 ] && [ "$CLIP_AFTER" = "STAGE5-CLIP-SENTINEL" ] && [[ "$INPUT_B_VAL" == *"pasted-via-path"* ]]; then
-        ok "stage5: paste --path with matching verification succeeds and restores clipboard"
+        ok "paste --path with matching verification succeeds and restores clipboard"
       else
-        bad "stage5: paste --path ok (exit $rc, val=$INPUT_B_VAL, clip=$CLIP_AFTER): $(cat "$TMP/s5-paste-ok.json")"
+        bad "paste --path ok (exit $rc, val=$INPUT_B_VAL, clip=$CLIP_AFTER): $(cat "$TMP/s5-paste-ok.json")"
       fi
 
       # Paste while the fixture is in the background and Finder is frontmost
@@ -790,15 +802,88 @@ assert d["ok"] is False and d.get("matches", 0) >= 2, d
           ;;
       esac
 
-      # 5g: paste --path with mismatched check -> exit 5 and does not touch clipboard
+      # paste --dry-run while the fixture is in the background and its Paste item is disabled
+      open -a Finder >/dev/null 2>&1
+      sleep 1.5
+      front_before="$(lsappinfo info -only name "$(lsappinfo front)" 2>/dev/null | head -1)"
+      printf 'BG-DRY-CLIP-SENTINEL' | pbcopy
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --text "dry run background" --target-identifier input-a --dry-run --json > "$TMP/bg-dry.json" 2>&1
+      rc=$?
+      front_after="$(lsappinfo info -only name "$(lsappinfo front)" 2>/dev/null | head -1)"
+      bg_clip="$(pbpaste)"
+      case "$front_before" in
+        *Finder*)
+          if [ "$rc" -eq 0 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is True and d["dry_run"] is True, d
+assert d["app_frontmost"] is False, d
+assert d["menu_item_enabled"] is False, d
+' "$TMP/bg-dry.json"; then
+            ok "fixture: paste --dry-run previews while the fixture is in the background with Paste disabled (exit 0)"
+          else
+            bad "fixture: paste --dry-run in background (exit $rc): $(cat "$TMP/bg-dry.json")"
+          fi
+          "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --text "dry run background" --target-identifier input-a --dry-run > "$TMP/bg-dry.txt" 2>&1
+          rc=$?
+          if [ "$rc" -eq 0 ] && grep -q "bring" "$TMP/bg-dry.txt" && grep -q "front" "$TMP/bg-dry.txt"; then
+            ok "fixture: paste --dry-run text output says a real paste brings the background app to the front"
+          else
+            bad "fixture: paste --dry-run background text (exit $rc): $(cat "$TMP/bg-dry.txt")"
+          fi
+          front_after2="$(lsappinfo info -only name "$(lsappinfo front)" 2>/dev/null | head -1)"
+          if [ "$front_after" = "$front_before" ] && [ "$front_after2" = "$front_before" ]; then
+            ok "fixture: paste --dry-run in background leaves the frontmost app unchanged"
+          else
+            bad "fixture: paste --dry-run in background changed the frontmost app (before=$front_before, after=$front_after, after text=$front_after2)"
+          fi
+          [ "$(pbpaste)" = "BG-DRY-CLIP-SENTINEL" ] && [ "$bg_clip" = "BG-DRY-CLIP-SENTINEL" ] && ok "fixture: paste --dry-run in background leaves the clipboard unchanged" || bad "fixture: paste --dry-run in background changed the clipboard ($(pbpaste))"
+          ;;
+        *)
+          bad "fixture: could not put Finder in front before background dry-run (front=$front_before)"
+          ;;
+      esac
+
+      # paste --dry-run while the fixture is frontmost but its Paste item is disabled (a button has focus)
+      osascript -e 'tell application "System Events" to set frontmost of process "axctl-fixture" to true' >/dev/null 2>&1
+      sleep 1
+      osascript -e 'tell application "System Events" to tell process "axctl-fixture" to set focused of button "Toggle Status" of window "axctl Test Fixture" to true' >/dev/null 2>&1
+      sleep 0.5
+      front_before="$(lsappinfo info -only name "$(lsappinfo front)" 2>/dev/null | head -1)"
+      printf 'FG-DRY-CLIP-SENTINEL' | pbcopy
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --text "dry run front" --dry-run --json > "$TMP/fg-dry.json" 2>&1
+      rc=$?
+      front_after="$(lsappinfo info -only name "$(lsappinfo front)" 2>/dev/null | head -1)"
+      case "$front_before" in
+        *fixture*)
+          if [ "$rc" -eq 6 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d["exit_code"] == 6, d
+assert d["app_frontmost"] is True, d
+assert d["menu_item_enabled"] is False, d
+' "$TMP/fg-dry.json"; then
+            ok "fixture: paste --dry-run exits 6 when the frontmost fixture has Paste disabled"
+          else
+            bad "fixture: paste --dry-run frontmost with Paste disabled (exit $rc, front=$front_before): $(cat "$TMP/fg-dry.json")"
+          fi
+          [ "$front_after" = "$front_before" ] && ok "fixture: paste --dry-run while frontmost leaves the frontmost app unchanged" || bad "fixture: paste --dry-run while frontmost changed the frontmost app (before=$front_before, after=$front_after)"
+          [ "$(pbpaste)" = "FG-DRY-CLIP-SENTINEL" ] && ok "fixture: paste --dry-run while frontmost leaves the clipboard unchanged" || bad "fixture: paste --dry-run while frontmost changed the clipboard ($(pbpaste))"
+          ;;
+        *)
+          bad "fixture: could not put the fixture in front before frontmost dry-run (front=$front_before)"
+          ;;
+      esac
+
+      # paste --path with a mismatched verification exits 5 and does not touch the clipboard
       printf 'STAGE5-CLIP-UNTOUCHED' | pbcopy
       "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$INPUT_B_PATH" --target-identifier wrong-id --text "should-not-paste" --json > "$TMP/s5-paste-mismatch.json" 2>&1
       rc=$?
       CLIP_AFTER2=$(pbpaste)
       if [ "$rc" -eq 5 ] && [ "$CLIP_AFTER2" = "STAGE5-CLIP-UNTOUCHED" ]; then
-        ok "stage5: paste --path with mismatched verification exits 5 without touching clipboard"
+        ok "paste --path with mismatched verification exits 5 without touching clipboard"
       else
-        bad "stage5: paste --path mismatch (exit $rc, clip=$CLIP_AFTER2): $(cat "$TMP/s5-paste-mismatch.json")"
+        bad "paste --path mismatch (exit $rc, clip=$CLIP_AFTER2): $(cat "$TMP/s5-paste-mismatch.json")"
       fi
     fi
 

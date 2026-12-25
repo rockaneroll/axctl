@@ -12,7 +12,7 @@
 | | 截屏加视觉模型 | 合成输入工具（`CGEvent` 或 AppleScript） | `axctl` |
 | --- | --- | --- | --- |
 | 擅长场景 | 自绘画布、游戏、图标颜色与排版，以及不暴露无障碍树的界面 | 任意快捷键、组合键、拖拽和按坐标点击 | 原生 macOS 控件的结构化文本读取、按属性定位和可验证操作 |
-| 读取界面 | 靠截图和视觉识别，上下文开销大，`NSWindowSharingNone` 窗口会截出黑图 | 通常需要配合截屏或固定坐标 | 直接读系统无障碍树，输出文本或 JSON |
+| 读取界面 | 靠截图和视觉识别，上下文开销大 | 通常需要配合截屏或固定坐标 | 直接读系统无障碍树，输出文本或 JSON |
 | 点击和输入 | 依赖模型估算坐标再模拟输入 | 合成键鼠事件，坐标随窗口移动容易点偏，可能干扰用户键鼠 | 调用 `AXPress` 和"编辑 > 粘贴"菜单，不发合成键鼠事件 |
 | 感知变化 | 反复截屏轮询 | 反复查询或轮询 | `watch` 用 `AXObserver` 订阅事件推送 |
 | 失败处理 | 容易在界面变化后继续误操作 | 脚本层自行兜底 | 匹配不唯一、焦点未落到目标或遍历截断时直接报错退出 |
@@ -27,17 +27,7 @@
 
 需要 macOS 12 或更新版本。
 
-### 1. 下载发布包
-
-在 [GitHub Releases](https://github.com/rockaneroll/axctl/releases) 下载通用二进制发布包 `axctl-macos-universal.tar.gz`（包含 `arm64` 和 `x86_64`）以及 `SHA256SUMS.txt`，校验后解压放到 `PATH` 目录里。
-
-```sh
-shasum -a 256 -c SHA256SUMS.txt
-tar -xzf axctl-macos-universal.tar.gz
-install -m 755 axctl ~/.local/bin/axctl
-```
-
-### 2. 用 `make install` 安装
+### 1. 用 `make install` 安装
 
 克隆仓库后编译并安装（需要 Xcode 或 Command Line Tools 自带的 Swift 工具链）。默认安装到 `/usr/local/bin/axctl`，如果当前用户没有 `/usr/local/bin` 写权限，可以用 `PREFIX=~/.local` 安装到用户目录，或加 `sudo`。
 
@@ -45,6 +35,24 @@ install -m 755 axctl ~/.local/bin/axctl
 git clone https://github.com/rockaneroll/axctl.git
 cd axctl
 make install PREFIX=~/.local
+```
+
+### 2. 下载发布包
+
+在 [GitHub Releases](https://github.com/rockaneroll/axctl/releases) 下载通用二进制发布包 `axctl-macos-universal.tar.gz`（包含 `arm64` 和 `x86_64`）以及 `SHA256SUMS.txt`。发布包没有经过苹果公证，请在终端里用下面的 `tar` 命令解压，不要在访达里双击打开。
+
+```sh
+shasum -a 256 -c SHA256SUMS.txt
+tar -xzf axctl-macos-universal.tar.gz
+mkdir -p ~/.local/bin
+install -m 755 axctl ~/.local/bin/axctl
+```
+
+如果运行 `axctl --version` 提示找不到命令，说明 `~/.local/bin` 还不在 `PATH` 里。把它加进 shell 配置，zsh 默认读 `~/.zshrc`，可以运行下面两行。
+
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+source ~/.zshrc
 ```
 
 ### 3. 从源码编译
@@ -90,7 +98,7 @@ axctl watch --app TextEdit --timeout 2 --json
 - `click` 和 `paste` 共用同一套唯一匹配判断。匹配到多个元素、多个 App 或多个窗口，或者遍历被截断且未指定 `--index` 时，命令会拒绝执行（退出码 5）。只读命令遇到多个匹配时保留警告并继续。
 - `click` 和 `paste` 支持传入来自 `snapshot` 或 `find` 的 `--path <path>` 直接定位元素，且必须同时提供核对条件（`click` 为 `--role`、`--title` 或 `--identifier` 之一，`paste` 为 `--target-role`、`--target-title` 或 `--target-identifier` 之一）。缺少核对条件报参数错误（退出码 2），路径不存在或核对不一致时以退出码 5 退出。
 - `paste` 指定了目标控件时，聚焦后会再次核对焦点确实落在了目标上。聚焦未生效时直接以退出码 6 退出，不触碰剪贴板。
-- `--dry-run` 只解析目标并输出预览，不点击也不改剪贴板；对 `paste` 还会校验内容文件和"编辑 > 粘贴"菜单项是否可用。
+- `--dry-run` 只解析目标并输出预览，不点击、不切换前台 App，也不改剪贴板；对 `paste` 还会校验内容文件和"编辑 > 粘贴"菜单项是否可用。`paste --dry-run --json` 会输出 `app_frontmost` 和 `menu_item_enabled`。目标 App 不在前台时，粘贴菜单项可能暂时不可用，这时预览照常输出并以退出码 0 结束，`menu_item_enabled` 如实写 `false`，文字输出会注明真正粘贴时会先把 App 带到前面再检查。目标 App 在前台而粘贴菜单项不可用时，仍以退出码 6 结束。
 - `--confirm` 把摘要写到标准错误，并直接从 `/dev/tty` 读取回答，没有交互终端时以退出码 1 拒绝，可与 `paste --stdin` 一起使用。只有输入 `y` 或 `yes` 才执行，其他输入以退出码 1 结束并报告 `aborted`。
 - 取值参数后面紧跟另一个已知选项时会报参数错误（退出码 2）。正文确实以 `--` 开头时，写成 `--text=--内容`。
 - 任何命令收到不支持的选项或多余位置参数，都会以退出码 2 拒绝执行。

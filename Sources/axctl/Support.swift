@@ -2,7 +2,7 @@ import Foundation
 import ApplicationServices
 import AppKit
 
-let axctlVersion = "0.4.0"
+let axctlVersion = "0.4.1"
 
 enum ExitCode {
     static let ok: Int32 = 0

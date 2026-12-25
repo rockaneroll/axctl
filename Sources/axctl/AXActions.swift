@@ -331,8 +331,16 @@ func runPaste(_ args: Arguments) throws {
 
     if dryRun {
         let enabled = axBool(pasteItem, kAXEnabledAttribute)
-        if enabled == false {
-            throw AXCtlError("Paste menu item is disabled in \(app.name), so nothing would be pasted", code: ExitCode.actionFailed)
+        let frontmost = axBool(appEl, kAXFrontmostAttribute) ?? false
+        // A background app can report its Paste item as disabled until it is brought
+        // forward. A real paste activates the app first, so preview that case instead
+        // of reporting a failure.
+        let disabledInBackground = enabled == false && !frontmost
+        if enabled == false && frontmost {
+            throw AXCtlError(
+                "Paste menu item is disabled in \(app.name), so nothing would be pasted",
+                code: ExitCode.actionFailed,
+                details: ["menu_item_enabled": false, "app_frontmost": true])
         }
         let menuTitle = axString(pasteItem, kAXTitleAttribute) ?? "Paste"
         let targetText = targetNode.map { elementSummary($0) } ?? "current focus"
@@ -345,10 +353,14 @@ func runPaste(_ args: Arguments) throws {
                 "payload": payloadJSON,
                 "menu_item": menuTitle,
                 "menu_item_enabled": jsonNullable(enabled),
+                "app_frontmost": frontmost,
                 "target": jsonNullable(targetNode?.dictionary),
             ])
         } else {
             print("dry run: would paste \(payloadText) into \(targetText) of \(app.name) via \(menuTitle)")
+            if disabledInBackground {
+                print("note: \(app.name) is not frontmost and its \(menuTitle) menu item is currently disabled; a real paste will bring \(app.name) to the front first and check the \(menuTitle) menu item again")
+            }
         }
         return
     }

@@ -36,7 +36,7 @@ description: Read and operate native macOS app windows through the Accessibility
    - If `paste` reports "Paste menu item is disabled" with exit code 6, nothing was pasted.
    - If the target app is not in front, or the Edit > Paste (`Command+V`) menu item is disabled, do not click the input field to activate the window and then paste or click a submit control. Use `paste`, which brings the app forward and focuses the target with `AXFocused` before pasting through the menu. If the menu item is still disabled, stop and report the current state to the user.
    - `--restore-delay-ms` accepts `0` to `10000` (default `250`).
-   - For a sensitive action, add `--dry-run` to preview the resolved target and payload without pressing anything or changing the clipboard. Add `--confirm` to prompt a person on stderr and read the answer from `/dev/tty` (compatible with `paste --stdin`, exits with code 1 if no interactive terminal is attached). Only `y` or `yes` proceeds; any other answer exits with code 1 and reports `aborted: true`.
+   - For a sensitive action, add `--dry-run` to preview the resolved target and payload without pressing anything, switching the frontmost app, or changing the clipboard. `paste --dry-run --json` reports `app_frontmost` and `menu_item_enabled`. When the target app is not frontmost, its Paste menu item can be disabled for now; the preview still exits with code 0, reports `menu_item_enabled: false` as observed, and the text output notes that a real paste will bring the app to the front first and check the Paste menu item again. When the target app is frontmost and the Paste menu item is disabled, `paste --dry-run` still exits with code 6. Add `--confirm` to prompt a person on stderr and read the answer from `/dev/tty` (compatible with `paste --stdin`, exits with code 1 if no interactive terminal is attached). Only `y` or `yes` proceeds; any other answer exits with code 1 and reports `aborted: true`.
 5. Verify by running `snapshot`, `tree` or `find` again and checking that the expected change happened, such as a new value, window or popup.
 6. If the change cannot be confirmed, do not repeat the action right away. Inspect the current state, wait briefly, and read again. Repeating a paste or a press blindly can duplicate content or trigger an action twice.
 
@@ -54,6 +54,8 @@ description: Read and operate native macOS app windows through the Accessibility
 - Values passed via `--text` appear in the process list. Use `--stdin` for sensitive content.
 - `paste` places content on the system clipboard briefly before restoring the previous clipboard.
 - `--confirm` prevents accidental actions and is not a security boundary.
+- Do not use `axctl` to enter passwords, verification codes, or secrets.
+- `clipboard save` writes the entire clipboard to a file, which may contain passwords. Use it only when the user asks for it, and delete the file when done.
 
 ## Notes
 

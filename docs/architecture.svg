@@ -45,6 +45,6 @@
     <text x="58" y="392">No screenshots or screen capture</text>
     <text x="350" y="392">No CGEvent synthetic mouse or keyboard input</text>
     <text x="690" y="392">No private APIs or injection</text>
-    <text x="58" y="414">Screen content is never read, so NSWindowSharingNone windows are handled through the accessibility tree.</text>
+    <text x="58" y="414">Screen content is never read. Text comes from the accessibility tree.</text>
   </g>
 </svg>

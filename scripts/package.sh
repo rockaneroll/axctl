@@ -40,6 +40,11 @@ if [ -n "$minos_mismatch" ]; then
   exit 1
 fi
 
+echo "== codesign"
+codesign --force --sign - .build/axctl
+codesign --verify --strict --all-architectures .build/axctl
+echo "codesign verification passed"
+
 stage_dir="$(mktemp -d "${TMPDIR:-/tmp}/axctl-pkg.XXXXXX")"
 trap 'rm -rf "$stage_dir"' EXIT
 
