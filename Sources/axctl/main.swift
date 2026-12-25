@@ -11,19 +11,21 @@ USAGE
   axctl tree (--app <name> | --pid <pid> | --window-id <id>) [--window-title <text>] [--max-depth <n>] [--manual-ax] [--json]
   axctl snapshot (--app <name> | --pid <pid> | --window-id <id>) [--window-title <text>] [--max-elements <n>] [--max-depth <n>] [--manual-ax] [--json]
   axctl find (--app <name> | --pid <pid> | --window-id <id>) [--role <r>] [--identifier <id>] [--title <t>] [--contains <text>] [--window-title <text>] [--manual-ax] [--json]
-  axctl click (--app <name> | --pid <pid> | --window-id <id>) ([--path <path>] (--identifier <id> | --title <t> | --role <r>) [--contains <text>]) [--index <n>] [--window-title <text>] [--manual-ax] [--dry-run | --confirm] [--json]
-  axctl paste (--app <name> | --pid <pid> | --window-id <id>) (--text <string> | --stdin | --image <png-path> | --file <path>) [--path <path>] [--target-role <r>] [--target-identifier <id>] [--target-title <t>] [--window-title <text>] [--restore-delay-ms <n>] [--manual-ax] [--dry-run | --confirm] [--json]
+  axctl click (--app <name> | --pid <pid> | --window-id <id>) ([--path <path>] (--identifier <id> | --title <t> | --role <r>) [--contains <text>]) [--index <n>] [--fingerprint <fp>] [--window-title <text>] [--manual-ax] [--dry-run | --confirm] [--json]
+  axctl paste (--app <name> | --pid <pid> | --window-id <id>) (--text <string> | --stdin | --image <png-path> | --file <path>) [--path <path>] [--target-role <r>] [--target-identifier <id>] [--target-title <t>] [--index <n>] [--fingerprint <fp>] [--window-title <text>] [--restore-delay-ms <n>] [--manual-ax] [--dry-run | --confirm] [--json]
   axctl watch (--app <name> | --pid <pid>) [--events <csv>] [--timeout <seconds>] [--max-events <n>] [--manual-ax] [--json]
   axctl clipboard save <file> [--json]
   axctl clipboard restore <file> [--json]
 
 TARGETING
-  --app, --pid and --window-id choose the app. --window-id also limits tree, snapshot, find,
-  click and paste to that one window, matched by its public window bounds and title.
+  --app, --pid and --window-id choose the app. click and paste require an exact --app match
+  (display name, bundle id, executable name, or pid); read-only commands allow partial matches
+  and print the matched app to stderr. --path and --index require --fingerprint from snapshot/find.
 
 EXIT CODES
   0 ok   1 failure   2 usage error   3 accessibility permission missing
-  4 app not found   5 no matching element or ambiguous click   6 action failed
+  4 app not found   5 no match, fingerprint mismatch, ambiguous, or incomplete tree
+  6 action failed   7 action outcome unknown (re-read UI before deciding)
 """
 
 func isScreenLocked() -> Bool {
