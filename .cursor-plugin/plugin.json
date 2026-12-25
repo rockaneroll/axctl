@@ -1,6 +1,6 @@
 {
   "name": "axctl",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "macOS Accessibility CLI for agents: structured UI text, event watch, fail-closed actions",
   "author": {
     "name": "rockaneroll"
