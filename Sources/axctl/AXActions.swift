@@ -42,8 +42,14 @@ func elementSummary(_ n: AXNode, index: Int? = nil, maxLabel: Int = 80) -> Strin
     return "\(prefix)[\(n.path)] \(n.role ?? "?")" + (label.isEmpty ? "" : " \"\(label.prefix(maxLabel))\"")
 }
 
-/// Shared unique-match selector for click and paste. Refuses truncated trees and multiple matches unless --index is given.
-func selectUniqueMatch(_ hits: [AXNode], truncated: Bool, args: Arguments) throws -> AXNode {
+/// Shared unique-match selector for click and paste. Always refuses incomplete trees; refuses truncated trees and multiple matches unless --index is given.
+func selectUniqueMatch(_ hits: [AXNode], truncated: Bool, incomplete: Bool, args: Arguments) throws -> AXNode {
+    if incomplete {
+        throw AXCtlError(
+            "accessibility tree read was incomplete; refusing to act (even with --index)",
+            code: ExitCode.noMatch,
+            details: ["incomplete": true, "matches": hits.count])
+    }
     let hasIndex = args.has("index")
     if truncated && !hasIndex {
         throw AXCtlError(
@@ -167,10 +173,10 @@ func runClick(_ args: Arguments) throws {
     } else {
         let query = try queryFromArgs(args)
         let roots = try searchRoots(args, app: app, strict: true)
-        let (hits, truncated) = searchApp(query: query, roots: roots,
+        let (hits, truncated, incomplete) = searchApp(query: query, roots: roots,
                                           maxDepth: try args.int("max-depth", default: 40),
                                           maxNodes: try args.int("max-nodes", default: 20000, min: 1))
-        target = try selectUniqueMatch(hits, truncated: truncated, args: args)
+        target = try selectUniqueMatch(hits, truncated: truncated, incomplete: incomplete, args: args)
         matchCount = hits.count
     }
     try verifyFingerprint(target, args: args)
@@ -345,10 +351,10 @@ func runPaste(_ args: Arguments) throws {
         targetNode = candidate
     } else if wantsTarget {
         let q = ElementQuery(role: args.value("target-role"), identifier: args.value("target-identifier"), title: args.value("target-title"), contains: nil)
-        let (hits, truncated) = searchApp(query: q, roots: roots,
+        let (hits, truncated, incomplete) = searchApp(query: q, roots: roots,
                                           maxDepth: try args.int("max-depth", default: 40),
                                           maxNodes: try args.int("max-nodes", default: 20000, min: 1))
-        targetNode = try selectUniqueMatch(hits, truncated: truncated, args: args)
+        targetNode = try selectUniqueMatch(hits, truncated: truncated, incomplete: incomplete, args: args)
     }
     if let target = targetNode {
         try verifyFingerprint(target, args: args)

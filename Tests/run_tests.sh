@@ -993,6 +993,59 @@ assert len(sn_dels) == 2 and sn_dels[0].get("fingerprint") == fp0 and sn_dels[1]
       else
         bad "stale --index after row prepend (exit $rc_idx, status=$row_status2): $(cat "$TMP/v05-s2-stale-idx.json")"
       fi
+
+      # Section 3: hung subtree (>5s) marks find incomplete and makes click exit 5 even with --index
+      "$FIXTURE_BIN" > "$TMP/slow-fixture.out" 2>"$TMP/slow-fixture.err" &
+      SLOW_PID=$!
+      slow_ready=0
+      for _ in $(seq 1 50); do
+        if grep -q "^READY " "$TMP/slow-fixture.out" 2>/dev/null; then slow_ready=1; break; fi
+        sleep 0.2
+      done
+      if [ "$slow_ready" -eq 1 ]; then
+        SLOW_TOGGLE_FP="$("$BIN" find --pid "$SLOW_PID" --window-title "axctl Test Fixture" --identifier toggle-btn --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["fingerprint"])' 2>/dev/null || true)"
+        "$BIN" click --pid "$SLOW_PID" --window-title "axctl Test Fixture" --identifier arm-slow-btn --json >/dev/null 2>&1
+        sleep 0.1
+        "$BIN" find --pid "$SLOW_PID" --window-title "axctl Test Fixture" --identifier toggle-btn --json > "$TMP/v05-s3-find.json" 2>"$TMP/v05-s3-find.err"
+        rc_find=$?
+        if python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("incomplete") is True, d
+' "$TMP/v05-s3-find.json"; then
+          ok "find reports incomplete: true when a subtree hangs >5s"
+        else
+          bad "find incomplete on hung subtree (exit $rc_find): $(cat "$TMP/v05-s3-find.json")"
+        fi
+
+        # Restart slow fixture fresh so the second call also hits a clean >5s hang
+        kill "$SLOW_PID" >/dev/null 2>&1 || true
+        wait "$SLOW_PID" >/dev/null 2>&1 || true
+        "$FIXTURE_BIN" > "$TMP/slow-fixture2.out" 2>"$TMP/slow-fixture2.err" &
+        SLOW_PID=$!
+        for _ in $(seq 1 50); do
+          if grep -q "^READY " "$TMP/slow-fixture2.out" 2>/dev/null; then break; fi
+          sleep 0.2
+        done
+        SLOW_TOGGLE_FP2="$("$BIN" find --pid "$SLOW_PID" --window-title "axctl Test Fixture" --identifier toggle-btn --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["fingerprint"])' 2>/dev/null || true)"
+        "$BIN" click --pid "$SLOW_PID" --window-title "axctl Test Fixture" --identifier arm-slow-btn --json >/dev/null 2>&1
+        sleep 0.1
+        "$BIN" click --pid "$SLOW_PID" --window-title "axctl Test Fixture" --identifier toggle-btn --index 0 --fingerprint "$SLOW_TOGGLE_FP2" --json > "$TMP/v05-s3-click.json" 2>"$TMP/v05-s3-click.err"
+        rc_click=$?
+        if [ "$rc_click" -eq 5 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d.get("incomplete") is True, d
+' "$TMP/v05-s3-click.json"; then
+          ok "click refuses with exit 5 on incomplete tree even with --index"
+        else
+          bad "click incomplete refusal (exit $rc_click): $(cat "$TMP/v05-s3-click.json")"
+        fi
+        kill "$SLOW_PID" >/dev/null 2>&1 || true
+        wait "$SLOW_PID" >/dev/null 2>&1 || true
+      else
+        bad "slow fixture failed to start"
+      fi
     fi
 
     kill "$FIXTURE_PID" >/dev/null 2>&1 || true

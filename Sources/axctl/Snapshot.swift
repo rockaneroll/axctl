@@ -73,7 +73,7 @@ func runSnapshot(_ args: Arguments) throws {
     let maxElements = try args.int("max-elements", default: 80, min: 1)
     let maxDepth = try args.int("max-depth", default: 25)
     let selected = try resolveWindow(args, app: app)
-    let (nodes, walkTruncated) = walkAX(selected.element, rootPath: selected.label, maxDepth: maxDepth, maxNodes: 20000)
+    let (nodes, walkTruncated, walkIncomplete) = walkAX(selected.element, rootPath: selected.label, maxDepth: maxDepth, maxNodes: 20000)
     var entries: [SnapshotEntry] = []
     var omitted = 0
     for n in nodes {
@@ -92,6 +92,7 @@ func runSnapshot(_ args: Arguments) throws {
             "count": entries.count,
             "omitted": omitted,
             "truncated": omitted > 0 || walkTruncated,
+            "incomplete": walkIncomplete,
             "elements": entries.map { $0.dictionary },
         ])
         return
@@ -99,6 +100,7 @@ func runSnapshot(_ args: Arguments) throws {
     var head = "app=\(app.name) pid=\(app.pid) window=\(selected.label) title=\(quote(title ?? "")) elements=\(entries.count)"
     if let id = selected.windowID { head += " window_id=\(id)" }
     if omitted > 0 { head += " omitted=\(omitted)" }
+    if walkIncomplete { head += " incomplete" }
     print(head)
     for e in entries { print(e.textLine) }
 }

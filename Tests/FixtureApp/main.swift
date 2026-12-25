@@ -1,6 +1,17 @@
 import AppKit
 import Foundation
 
+final class SlowChildrenView: NSView {
+    var shouldHang = false
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityChildren() -> [Any]? {
+        if shouldHang {
+            Thread.sleep(forTimeInterval: 7.0)
+        }
+        return super.accessibilityChildren()
+    }
+}
+
 final class UnfocusableTextField: NSTextField {
     override var acceptsFirstResponder: Bool { false }
     override func becomeFirstResponder() -> Bool { false }
@@ -18,6 +29,8 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
     private var rowActionLabel: NSTextField!
     private var rowsContainer: NSView!
     private var rowNames: [String] = ["Row Alpha", "Row Beta"]
+    private var slowView1: SlowChildrenView!
+    private var slowView2: SlowChildrenView!
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -144,6 +157,21 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
         self.rowsContainer = listBox
         rebuildRows()
 
+        let armSlowBtn = NSButton(title: "Arm Slow Subtree", target: self, action: #selector(armSlowSubtree))
+        armSlowBtn.frame = NSRect(x: 20, y: 2, width: 150, height: 28)
+        armSlowBtn.setAccessibilityIdentifier("arm-slow-btn")
+        content.addSubview(armSlowBtn)
+
+        let sv1 = SlowChildrenView(frame: NSRect(x: 180, y: 2, width: 20, height: 20))
+        sv1.setAccessibilityIdentifier("slow-subtree-1")
+        content.addSubview(sv1)
+        self.slowView1 = sv1
+
+        let sv2 = SlowChildrenView(frame: NSRect(x: 210, y: 2, width: 20, height: 20))
+        sv2.setAccessibilityIdentifier("slow-subtree-2")
+        content.addSubview(sv2)
+        self.slowView2 = sv2
+
         window.contentView = content
         self.mainWindow = window
     }
@@ -218,6 +246,11 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
 
             rowsContainer.addSubview(rowBox)
         }
+    }
+
+    @objc private func armSlowSubtree() {
+        slowView1.shouldHang = true
+        slowView2.shouldHang = true
     }
 
     @objc private func prependRow() {
