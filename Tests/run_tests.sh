@@ -885,6 +885,52 @@ assert d["menu_item_enabled"] is False, d
       else
         bad "paste --path mismatch (exit $rc, clip=$CLIP_AFTER2): $(cat "$TMP/s5-paste-mismatch.json")"
       fi
+
+      # Section 1: write actions reject partial app names; read-only commands note matched app on stderr
+      "$BIN" click --app axctl-fix --window-title "axctl Test Fixture" --identifier toggle-btn --dry-run --json > "$TMP/v05-s1-click-fuzzy.json" 2>"$TMP/v05-s1-click-fuzzy.err"
+      rc=$?
+      if [ "$rc" -eq 4 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d["exit_code"] == 4, d
+assert "axctl-fixture" in d["error"], d
+assert isinstance(d.get("candidates"), list) and any(c.get("name") == "axctl-fixture" for c in d["candidates"]), d
+' "$TMP/v05-s1-click-fuzzy.json"; then
+        ok "click rejects partial --app match with exit 4 and candidate list"
+      else
+        bad "click partial --app match (exit $rc): $(cat "$TMP/v05-s1-click-fuzzy.json" "$TMP/v05-s1-click-fuzzy.err")"
+      fi
+
+      "$BIN" paste --app axctl-fix --window-title "axctl Test Fixture" --text hi --dry-run --json > "$TMP/v05-s1-paste-fuzzy.json" 2>"$TMP/v05-s1-paste-fuzzy.err"
+      rc=$?
+      if [ "$rc" -eq 4 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d["exit_code"] == 4, d
+assert "axctl-fixture" in d["error"], d
+assert isinstance(d.get("candidates"), list) and any(c.get("name") == "axctl-fixture" for c in d["candidates"]), d
+' "$TMP/v05-s1-paste-fuzzy.json"; then
+        ok "paste rejects partial --app match with exit 4 and candidate list"
+      else
+        bad "paste partial --app match (exit $rc): $(cat "$TMP/v05-s1-paste-fuzzy.json" "$TMP/v05-s1-paste-fuzzy.err")"
+      fi
+
+      "$BIN" find --app axctl-fix --window-title "axctl Test Fixture" --identifier status-label --json > "$TMP/v05-s1-find-fuzzy.json" 2>"$TMP/v05-s1-find-fuzzy.err"
+      rc=$?
+      if [ "$rc" -eq 0 ] && grep -q "axctl-fixture" "$TMP/v05-s1-find-fuzzy.err" && grep -q "$FIXTURE_PID" "$TMP/v05-s1-find-fuzzy.err"; then
+        ok "find allows partial --app match and logs actual matched app to stderr"
+      else
+        bad "find partial --app stderr notice (exit $rc): stderr=$(cat "$TMP/v05-s1-find-fuzzy.err")"
+      fi
+
+      "$BIN" click --app AXCTL-FIXTURE --window-title "axctl Test Fixture" --identifier toggle-btn --dry-run --json > "$TMP/v05-s1-click-exact.json" 2>&1
+      rc=$?
+      if [ "$rc" -eq 0 ]; then
+        ok "click accepts case-insensitive exact --app match"
+      else
+        bad "click case-insensitive exact --app match (exit $rc): $(cat "$TMP/v05-s1-click-exact.json")"
+      fi
+
     fi
 
     kill "$FIXTURE_PID" >/dev/null 2>&1 || true

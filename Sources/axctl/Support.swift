@@ -187,20 +187,59 @@ func findApp(_ query: String, strict: Bool = false) throws -> TargetApp {
         return TargetApp(pid: pid, name: app.localizedName ?? query, bundleID: app.bundleIdentifier)
     }
     let q = query.lowercased()
+    func candidateNames(_ app: NSRunningApplication) -> [String] {
+        [
+            app.localizedName,
+            app.bundleIdentifier,
+            app.executableURL?.lastPathComponent,
+            app.executableURL?.deletingPathExtension().lastPathComponent,
+        ].compactMap { $0?.lowercased() }
+    }
     func matches(_ app: NSRunningApplication, exact: Bool) -> Bool {
-        let names = [app.localizedName, app.bundleIdentifier, app.executableURL?.deletingPathExtension().lastPathComponent]
-            .compactMap { $0?.lowercased() }
+        let names = candidateNames(app)
         return exact ? names.contains(q) : names.contains { $0.contains(q) }
     }
     var hits = running.filter { matches($0, exact: true) }
-    if hits.isEmpty { hits = running.filter { matches($0, exact: false) } }
+    var matchedPartially = false
+    if hits.isEmpty {
+        var partial = running.filter { matches($0, exact: false) }
+        let regularPartial = partial.filter { $0.activationPolicy == .regular }
+        if !regularPartial.isEmpty { partial = regularPartial }
+        if partial.isEmpty {
+            throw AXCtlError("no running app matches \"\(query)\"", code: ExitCode.appNotFound)
+        }
+        if strict {
+            let list = partial.map { "\($0.localizedName ?? "?") (pid \($0.processIdentifier))" }.joined(separator: ", ")
+            let candidateDicts: [[String: Any]] = partial.map {
+                [
+                    "name": $0.localizedName ?? "?",
+                    "pid": Int($0.processIdentifier),
+                    "bundle_id": jsonNullable($0.bundleIdentifier),
+                ]
+            }
+            throw AXCtlError(
+                "no running app exactly matches \"\(query)\"; partial matches: \(list)",
+                code: ExitCode.appNotFound,
+                details: ["candidates": candidateDicts])
+        }
+        hits = partial
+        matchedPartially = true
+    }
     // Prefer regular GUI apps when several processes share a name.
     let regular = hits.filter { $0.activationPolicy == .regular }
     if !regular.isEmpty { hits = regular }
     guard let app = hits.first else {
         throw AXCtlError("no running app matches \"\(query)\"", code: ExitCode.appNotFound)
     }
-    if hits.count > 1 {
+    let chosenName = app.localizedName ?? query
+    if matchedPartially {
+        if hits.count > 1 {
+            let list = hits.map { "\($0.localizedName ?? "?") (pid \($0.processIdentifier))" }.joined(separator: ", ")
+            stderrLine("axctl: partial match for \"\(query)\", using \(chosenName) (pid \(app.processIdentifier)); candidates: \(list)")
+        } else {
+            stderrLine("axctl: partial match for \"\(query)\", using \(chosenName) (pid \(app.processIdentifier))")
+        }
+    } else if hits.count > 1 {
         let list = hits.map { "\($0.localizedName ?? "?") (pid \($0.processIdentifier))" }.joined(separator: ", ")
         if strict {
             throw AXCtlError(
@@ -210,7 +249,7 @@ func findApp(_ query: String, strict: Bool = false) throws -> TargetApp {
         }
         stderrLine("axctl: several apps match \"\(query)\", using the first: \(list)")
     }
-    return TargetApp(pid: app.processIdentifier, name: app.localizedName ?? query, bundleID: app.bundleIdentifier)
+    return TargetApp(pid: app.processIdentifier, name: chosenName, bundleID: app.bundleIdentifier)
 }
 
 func requireTrust() throws {
