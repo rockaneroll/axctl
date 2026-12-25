@@ -1,0 +1,16 @@
+{
+  "name": "axctl",
+  "version": "0.4.1",
+  "description": "macOS Accessibility CLI for agents: structured UI text, event watch, fail-closed actions",
+  "author": {
+    "name": "rockaneroll"
+  },
+  "repository": "https://github.com/rockaneroll/axctl",
+  "license": "MIT",
+  "keywords": [
+    "accessibility",
+    "macos",
+    "cli",
+    "agent-skill"
+  ]
+}

@@ -1,6 +1,12 @@
 ---
 name: axctl
 description: Read and operate native macOS app windows through the Accessibility API with the axctl command line tool. Use when a task needs structured accessibility text instead of screenshots, a compact snapshot of actionable elements, control lookup by role, identifier or title, native AXPress clicks, or clipboard-preserving paste through the app's Edit > Paste menu with fail-closed checks.
+metadata:
+  openclaw:
+    os: ["darwin"]
+    requires:
+      bins:
+        - axctl
 ---
 
 # axctl
