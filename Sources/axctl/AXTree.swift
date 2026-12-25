@@ -1,5 +1,6 @@
 import Foundation
 import ApplicationServices
+import CryptoKit
 
 let maxValueLength = 500
 
@@ -121,6 +122,44 @@ struct AXNode {
 }
 
 func quote(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
+
+private func axElementSignature(_ element: AXUIElement) -> String {
+    let role = axString(element, kAXRoleAttribute) ?? ""
+    let identifier = axString(element, kAXIdentifierAttribute) ?? ""
+    let title = axString(element, kAXTitleAttribute) ?? ""
+    let desc = axString(element, kAXDescriptionAttribute) ?? ""
+    let staticText = role == "AXStaticText" ? (axString(element, kAXValueAttribute) ?? "") : ""
+    return "\(role.count):\(role)|\(identifier.count):\(identifier)|\(title.count):\(title)|\(desc.count):\(desc)|\(staticText.count):\(staticText)"
+}
+
+/// Computes a coordinate-free content fingerprint from the element, its ancestors, and its siblings.
+func axFingerprint(_ element: AXUIElement) -> String {
+    let selfSig = axElementSignature(element)
+    var ancestorSigs: [String] = []
+    var immediateParent: AXUIElement? = nil
+    var cur = element
+    for depth in 0..<64 {
+        guard let parentRef = axCopy(cur, kAXParentAttribute),
+              CFGetTypeID(parentRef) == AXUIElementGetTypeID() else { break }
+        let parent = parentRef as! AXUIElement
+        let parentRole = axString(parent, kAXRoleAttribute)
+        if parentRole == kAXApplicationRole { break }
+        if depth == 0 { immediateParent = parent }
+        ancestorSigs.append(axElementSignature(parent))
+        cur = parent
+    }
+    var siblingSigs: [String] = []
+    if let parent = immediateParent {
+        for sib in axChildren(parent).prefix(64) {
+            siblingSigs.append(axElementSignature(sib))
+        }
+    }
+    let canonical = "self=" + selfSig
+        + "\nancestors=" + ancestorSigs.joined(separator: ";")
+        + "\nsiblings=" + siblingSigs.joined(separator: ";")
+    let digest = SHA256.hash(data: Data(canonical.utf8))
+    return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+}
 
 /// Depth-first walk. Stops at maxDepth and after maxNodes nodes.
 func walkAX(_ root: AXUIElement, rootPath: String, maxDepth: Int, maxNodes: Int) -> (nodes: [AXNode], truncated: Bool) {
@@ -305,6 +344,7 @@ func runFind(_ args: Arguments) throws {
         for (i, h) in hits.enumerated() {
             var d = h.dictionary
             d["index"] = i
+            d["fingerprint"] = axFingerprint(h.element)
             list.append(d)
         }
         emitJSON(["ok": !hits.isEmpty, "app": app.name, "count": hits.count, "truncated": truncated, "matches": list])
@@ -318,5 +358,5 @@ func runFind(_ args: Arguments) throws {
     if truncated {
         stderrLine("axctl: warning: tree search was truncated; results may be incomplete")
     }
-    for (i, h) in hits.enumerated() { print("#\(i) " + h.textLine.trimmingCharacters(in: .whitespaces)) }
+    for (i, h) in hits.enumerated() { print("#\(i) " + h.textLine.trimmingCharacters(in: .whitespaces) + " fp=\(axFingerprint(h.element))") }
 }

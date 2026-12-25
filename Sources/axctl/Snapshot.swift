@@ -14,11 +14,13 @@ struct SnapshotEntry {
     let node: AXNode
     let actions: [String]
     let label: String?
+    let fingerprint: String
 
     var dictionary: [String: Any] {
         [
             "ref": ref,
             "path": node.path,
+            "fingerprint": fingerprint,
             "role": jsonNullable(node.role),
             "subrole": jsonNullable(node.subrole),
             "label": jsonNullable(label),
@@ -44,6 +46,7 @@ struct SnapshotEntry {
         }
         flags.append("actions: " + (actions.isEmpty ? "none" : actions.joined(separator: ",")))
         flags.append("path: \(node.path)")
+        flags.append("fp: \(fingerprint)")
         return s + " (" + flags.joined(separator: ", ") + ")"
     }
 }
@@ -78,7 +81,7 @@ func runSnapshot(_ args: Arguments) throws {
         let label = snapshotLabel(n)
         guard snapshotKeeps(n, actions: actions, label: label) else { continue }
         if entries.count >= maxElements { omitted += 1; continue }
-        entries.append(SnapshotEntry(ref: "e\(entries.count + 1)", node: n, actions: actions, label: label))
+        entries.append(SnapshotEntry(ref: "e\(entries.count + 1)", node: n, actions: actions, label: label, fingerprint: axFingerprint(n.element)))
     }
     let title = axString(selected.element, kAXTitleAttribute)
     if args.json {

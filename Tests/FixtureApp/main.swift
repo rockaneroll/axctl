@@ -15,6 +15,9 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
     private var inputB: NSTextField!
     private var unfocusableInput: UnfocusableTextField!
     private var clickCount = 0
+    private var rowActionLabel: NSTextField!
+    private var rowsContainer: NSView!
+    private var rowNames: [String] = ["Row Alpha", "Row Beta"]
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -58,7 +61,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
 
     private func setupMainWindow() {
         let window = NSWindow(
-            contentRect: NSRect(x: 120, y: 220, width: 460, height: 320),
+            contentRect: NSRect(x: 120, y: 120, width: 460, height: 480),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -66,7 +69,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
         window.title = "axctl Test Fixture"
         window.setAccessibilityIdentifier("main-window")
 
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 320))
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 480))
 
         let status = NSTextField(labelWithString: "Initial Status")
         status.frame = NSRect(x: 20, y: 270, width: 240, height: 24)
@@ -125,6 +128,22 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
         content.addSubview(noFocus)
         self.unfocusableInput = noFocus
 
+        let rowStatus = NSTextField(labelWithString: "No Row Deleted")
+        rowStatus.frame = NSRect(x: 20, y: 435, width: 240, height: 24)
+        rowStatus.setAccessibilityIdentifier("row-action-label")
+        content.addSubview(rowStatus)
+        self.rowActionLabel = rowStatus
+
+        let prependBtn = NSButton(title: "Prepend Row", target: self, action: #selector(prependRow))
+        prependBtn.frame = NSRect(x: 280, y: 430, width: 150, height: 32)
+        prependBtn.setAccessibilityIdentifier("prepend-row-btn")
+        content.addSubview(prependBtn)
+
+        let listBox = NSView(frame: NSRect(x: 20, y: 315, width: 410, height: 110))
+        content.addSubview(listBox)
+        self.rowsContainer = listBox
+        rebuildRows()
+
         window.contentView = content
         self.mainWindow = window
     }
@@ -176,6 +195,42 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
     @objc private func secondDuplicateClicked() {
         dupLabel.stringValue = "Second Duplicate Clicked"
         NSAccessibility.post(element: dupLabel!, notification: .valueChanged)
+    }
+
+    private func rebuildRows() {
+        for sub in rowsContainer.subviews { sub.removeFromSuperview() }
+        for (idx, name) in rowNames.enumerated() {
+            let y = CGFloat(max(0, 74 - idx * 34))
+            let rowBox = NSBox(frame: NSRect(x: 0, y: y, width: 410, height: 32))
+            rowBox.boxType = .custom
+            rowBox.isTransparent = true
+            rowBox.titlePosition = .noTitle
+            rowBox.contentViewMargins = .zero
+
+            let label = NSTextField(labelWithString: name)
+            label.frame = NSRect(x: 4, y: 4, width: 220, height: 22)
+            rowBox.contentView?.addSubview(label)
+
+            let delBtn = NSButton(title: "Delete", target: self, action: #selector(deleteRowClicked(_:)))
+            delBtn.frame = NSRect(x: 260, y: 0, width: 120, height: 30)
+            delBtn.tag = idx
+            rowBox.contentView?.addSubview(delBtn)
+
+            rowsContainer.addSubview(rowBox)
+        }
+    }
+
+    @objc private func prependRow() {
+        rowNames.insert("Row New", at: 0)
+        rebuildRows()
+    }
+
+    @objc private func deleteRowClicked(_ sender: NSButton) {
+        let idx = sender.tag
+        if idx >= 0 && idx < rowNames.count {
+            rowActionLabel.stringValue = "Deleted \(rowNames[idx])"
+            NSAccessibility.post(element: rowActionLabel!, notification: .valueChanged)
+        }
     }
 }
 

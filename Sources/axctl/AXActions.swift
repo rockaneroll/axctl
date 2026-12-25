@@ -122,9 +122,29 @@ func reportAborted(_ args: Arguments, action: String, reason: String? = nil) -> 
     exit(ExitCode.failure)
 }
 
+func requireFingerprintIfPositional(_ args: Arguments) throws {
+    if args.has("path") || args.has("index") {
+        guard let fp = args.value("fingerprint"), !fp.isEmpty else {
+            throw AXCtlError("--fingerprint is required when using --path or --index", code: ExitCode.usage)
+        }
+    }
+}
+
+func verifyFingerprint(_ target: AXNode, args: Arguments) throws {
+    guard let expected = args.value("fingerprint"), !expected.isEmpty else { return }
+    let actual = axFingerprint(target.element)
+    guard actual == expected else {
+        throw AXCtlError(
+            "element fingerprint mismatch (expected \(expected), got \(actual)); UI may have changed, re-read with snapshot or find first",
+            code: ExitCode.noMatch,
+            details: ["expected_fingerprint": expected, "actual_fingerprint": actual, "path": target.path])
+    }
+}
+
 func runClick(_ args: Arguments) throws {
-    try args.validate(allowedOptions: ["app", "pid", "window-id", "window-title", "path", "role", "identifier", "title", "contains", "index", "max-depth", "max-nodes", "manual-ax", "dry-run", "confirm", "json"])
+    try args.validate(allowedOptions: ["app", "pid", "window-id", "window-title", "path", "fingerprint", "role", "identifier", "title", "contains", "index", "max-depth", "max-nodes", "manual-ax", "dry-run", "confirm", "json"])
     try checkActionMode(args)
+    try requireFingerprintIfPositional(args)
     try requireTrust()
     let app = try resolveTargetApp(args, strict: true)
     let target: AXNode
@@ -153,6 +173,7 @@ func runClick(_ args: Arguments) throws {
         target = try selectUniqueMatch(hits, truncated: truncated, args: args)
         matchCount = hits.count
     }
+    try verifyFingerprint(target, args: args)
     let actions = axActions(target.element)
     guard actions.contains(kAXPressAction) else {
         throw AXCtlError(
@@ -293,8 +314,9 @@ func payloadSummary(_ content: PasteContent) -> (text: String, json: [String: An
 }
 
 func runPaste(_ args: Arguments) throws {
-    try args.validate(allowedOptions: ["app", "pid", "window-id", "window-title", "text", "stdin", "image", "file", "path", "target-role", "target-identifier", "target-title", "index", "restore-delay-ms", "max-depth", "max-nodes", "manual-ax", "dry-run", "confirm", "json"])
+    try args.validate(allowedOptions: ["app", "pid", "window-id", "window-title", "text", "stdin", "image", "file", "path", "fingerprint", "target-role", "target-identifier", "target-title", "index", "restore-delay-ms", "max-depth", "max-nodes", "manual-ax", "dry-run", "confirm", "json"])
     try checkActionMode(args)
+    try requireFingerprintIfPositional(args)
     let delayMs = try args.int("restore-delay-ms", default: 250, min: 0, max: 10000)
     let content = try readPasteContent(args)
     let targetPath = args.value("path")
@@ -327,6 +349,9 @@ func runPaste(_ args: Arguments) throws {
                                           maxDepth: try args.int("max-depth", default: 40),
                                           maxNodes: try args.int("max-nodes", default: 20000, min: 1))
         targetNode = try selectUniqueMatch(hits, truncated: truncated, args: args)
+    }
+    if let target = targetNode {
+        try verifyFingerprint(target, args: args)
     }
 
     if dryRun {

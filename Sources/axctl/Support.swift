@@ -41,7 +41,7 @@ struct Arguments {
         "app", "window-title", "max-depth", "role", "identifier", "title", "contains",
         "index", "text", "target-role", "target-identifier", "target-title",
         "restore-delay-ms", "max-nodes", "pid", "window-id", "max-elements", "image", "file",
-        "events", "timeout", "max-events", "path",
+        "events", "timeout", "max-events", "path", "fingerprint",
     ]
     static let boolOptions: Set<String> = ["json", "stdin", "help", "version", "prompt", "dry-run", "confirm", "manual-ax"]
 
