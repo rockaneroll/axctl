@@ -294,7 +294,8 @@ assert first["notifications"] == ["AXValueChanged", "AXTitleChanged"], first
   if [ "$BTNCOUNT" -eq 0 ]; then
     echo "skip click dry-run checks: Finder has no buttons"
   else
-  if "$BIN" click --app Finder ${FINDER_WIN_ARGS[@]+"${FINDER_WIN_ARGS[@]}"} --role AXButton --index 0 --dry-run --json > "$TMP/dry-click.json" 2>&1 && python3 -c '
+  FINDER_BTN0_FP="$("$BIN" find --app Finder ${FINDER_WIN_ARGS[@]+"${FINDER_WIN_ARGS[@]}"} --role AXButton --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["fingerprint"])')"
+  if "$BIN" click --app Finder ${FINDER_WIN_ARGS[@]+"${FINDER_WIN_ARGS[@]}"} --role AXButton --index 0 --fingerprint "$FINDER_BTN0_FP" --dry-run --json > "$TMP/dry-click.json" 2>&1 && python3 -c '
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["ok"] is True and d["dry_run"] is True and d["action"] == "AXPress" and "path" in d, d
@@ -422,7 +423,8 @@ assert d["ok"] is False and d["matches"] == 2 and "refusing to guess" in d["erro
       fi
 
       # 3. --index 1 selects the second duplicate button
-      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --title "Duplicate Action" --index 1 --json > "$TMP/fix-dup2.json" 2>&1
+      DUP1_FP="$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --title "Duplicate Action" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][1]["fingerprint"])')"
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --title "Duplicate Action" --index 1 --fingerprint "$DUP1_FP" --json > "$TMP/fix-dup2.json" 2>&1
       rc=$?
       dup_val="$("$BIN" find --pid "$FIXTURE_PID" --identifier dup-label --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
       if [ "$rc" -eq 0 ] && [ "$dup_val" = "Second Duplicate Clicked" ]; then
@@ -735,7 +737,9 @@ assert d["ok"] is False and d.get("matches", 0) >= 2, d
 
       # click and paste --path with mandatory verification
       TOGGLE_PATH=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier toggle-btn --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["path"])')
+      TOGGLE_FP=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier toggle-btn --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["fingerprint"])')
       INPUT_B_PATH=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-b --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["path"])')
+      INPUT_B_FP=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-b --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["fingerprint"])')
 
       # click --path without a verification flag exits 2
       "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$TOGGLE_PATH" --json > "$TMP/s5-click-noverify.json" 2>&1
@@ -749,7 +753,7 @@ assert d["ok"] is False and d.get("matches", 0) >= 2, d
 
       # click --path with a matching verification succeeds
       BEFORE_STATUS=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier status-label --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])')
-      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$TOGGLE_PATH" --role AXButton --identifier toggle-btn --json > "$TMP/s5-click-ok.json" 2>&1
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$TOGGLE_PATH" --fingerprint "$TOGGLE_FP" --role AXButton --identifier toggle-btn --json > "$TMP/s5-click-ok.json" 2>&1
       rc=$?
       AFTER_STATUS=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier status-label --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])')
       if [ "$rc" -eq 0 ] && [ "$BEFORE_STATUS" != "$AFTER_STATUS" ]; then
@@ -759,18 +763,19 @@ assert d["ok"] is False and d.get("matches", 0) >= 2, d
       fi
 
       # click --path with a mismatched verification exits 5
-      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$TOGGLE_PATH" --title "Wrong Title" --json > "$TMP/s5-click-mismatch.json" 2>&1
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$TOGGLE_PATH" --fingerprint "$TOGGLE_FP" --title "Wrong Title" --json > "$TMP/s5-click-mismatch.json" 2>&1
       rc=$?
       [ "$rc" -eq 5 ] && ok "click --path with mismatched verification exits 5" || bad "click --path mismatch (exit $rc): $(cat "$TMP/s5-click-mismatch.json")"
 
       # click --path with a non-existent path exits 5
-      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "w0.999.999" --role AXButton --json > "$TMP/s5-click-badpath.json" 2>&1
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "w0.999.999" --fingerprint "$TOGGLE_FP" --role AXButton --json > "$TMP/s5-click-badpath.json" 2>&1
       rc=$?
       [ "$rc" -eq 5 ] && ok "click --path with non-existent path exits 5" || bad "click --path badpath (exit $rc): $(cat "$TMP/s5-click-badpath.json")"
 
       # paste --path with a matching verification succeeds and restores the clipboard
+      INPUT_B_FP=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-b --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["fingerprint"])')
       printf 'STAGE5-CLIP-SENTINEL' | pbcopy
-      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$INPUT_B_PATH" --target-role AXTextField --target-identifier input-b --text "pasted-via-path" --json > "$TMP/s5-paste-ok.json" 2>&1
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$INPUT_B_PATH" --fingerprint "$INPUT_B_FP" --target-role AXTextField --target-identifier input-b --text "pasted-via-path" --json > "$TMP/s5-paste-ok.json" 2>&1
       rc=$?
       INPUT_B_VAL=$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-b --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])')
       CLIP_AFTER=$(pbpaste)
@@ -877,13 +882,218 @@ assert d["menu_item_enabled"] is False, d
 
       # paste --path with a mismatched verification exits 5 and does not touch the clipboard
       printf 'STAGE5-CLIP-UNTOUCHED' | pbcopy
-      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$INPUT_B_PATH" --target-identifier wrong-id --text "should-not-paste" --json > "$TMP/s5-paste-mismatch.json" 2>&1
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$INPUT_B_PATH" --fingerprint "$INPUT_B_FP" --target-identifier wrong-id --text "should-not-paste" --json > "$TMP/s5-paste-mismatch.json" 2>&1
       rc=$?
       CLIP_AFTER2=$(pbpaste)
       if [ "$rc" -eq 5 ] && [ "$CLIP_AFTER2" = "STAGE5-CLIP-UNTOUCHED" ]; then
         ok "paste --path with mismatched verification exits 5 without touching clipboard"
       else
         bad "paste --path mismatch (exit $rc, clip=$CLIP_AFTER2): $(cat "$TMP/s5-paste-mismatch.json")"
+      fi
+
+      # Section 1: write actions reject partial app names; read-only commands note matched app on stderr
+      "$BIN" click --app axctl-fix --window-title "axctl Test Fixture" --identifier toggle-btn --dry-run --json > "$TMP/v05-s1-click-fuzzy.json" 2>"$TMP/v05-s1-click-fuzzy.err"
+      rc=$?
+      if [ "$rc" -eq 4 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d["exit_code"] == 4, d
+assert "axctl-fixture" in d["error"], d
+assert isinstance(d.get("candidates"), list) and any(c.get("name") == "axctl-fixture" for c in d["candidates"]), d
+' "$TMP/v05-s1-click-fuzzy.json"; then
+        ok "click rejects partial --app match with exit 4 and candidate list"
+      else
+        bad "click partial --app match (exit $rc): $(cat "$TMP/v05-s1-click-fuzzy.json" "$TMP/v05-s1-click-fuzzy.err")"
+      fi
+
+      "$BIN" paste --app axctl-fix --window-title "axctl Test Fixture" --text hi --dry-run --json > "$TMP/v05-s1-paste-fuzzy.json" 2>"$TMP/v05-s1-paste-fuzzy.err"
+      rc=$?
+      if [ "$rc" -eq 4 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d["exit_code"] == 4, d
+assert "axctl-fixture" in d["error"], d
+assert isinstance(d.get("candidates"), list) and any(c.get("name") == "axctl-fixture" for c in d["candidates"]), d
+' "$TMP/v05-s1-paste-fuzzy.json"; then
+        ok "paste rejects partial --app match with exit 4 and candidate list"
+      else
+        bad "paste partial --app match (exit $rc): $(cat "$TMP/v05-s1-paste-fuzzy.json" "$TMP/v05-s1-paste-fuzzy.err")"
+      fi
+
+      "$BIN" find --app axctl-fix --window-title "axctl Test Fixture" --identifier status-label --json > "$TMP/v05-s1-find-fuzzy.json" 2>"$TMP/v05-s1-find-fuzzy.err"
+      rc=$?
+      if [ "$rc" -eq 0 ] && grep -q "axctl-fixture" "$TMP/v05-s1-find-fuzzy.err" && grep -q "$FIXTURE_PID" "$TMP/v05-s1-find-fuzzy.err"; then
+        ok "find allows partial --app match and logs actual matched app to stderr"
+      else
+        bad "find partial --app stderr notice (exit $rc): stderr=$(cat "$TMP/v05-s1-find-fuzzy.err")"
+      fi
+
+      "$BIN" click --app AXCTL-FIXTURE --window-title "axctl Test Fixture" --identifier toggle-btn --dry-run --json > "$TMP/v05-s1-click-exact.json" 2>&1
+      rc=$?
+      if [ "$rc" -eq 0 ]; then
+        ok "click accepts case-insensitive exact --app match"
+      else
+        bad "click case-insensitive exact --app match (exit $rc): $(cat "$TMP/v05-s1-click-exact.json")"
+      fi
+
+
+      # Section 2: fingerprint verification on --path and --index after list prepend
+      "$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --title "Delete" --json > "$TMP/v05-s2-find-before.json" 2>&1
+      "$BIN" snapshot --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --json > "$TMP/v05-s2-snap-before.json" 2>&1
+      if python3 -c '
+import json, sys
+f = json.load(open(sys.argv[1]))
+sn = json.load(open(sys.argv[2]))
+assert len(f["matches"]) == 2, f
+fp0 = f["matches"][0].get("fingerprint", "")
+fp1 = f["matches"][1].get("fingerprint", "")
+assert fp0 and fp1 and fp0 != fp1, (fp0, fp1)
+sn_dels = [e for e in sn["elements"] if e.get("label") == "Delete"]
+assert len(sn_dels) == 2 and sn_dels[0].get("fingerprint") == fp0 and sn_dels[1].get("fingerprint") == fp1, sn_dels
+' "$TMP/v05-s2-find-before.json" "$TMP/v05-s2-snap-before.json"; then
+        ok "find and snapshot output distinct fingerprints for identical Delete buttons in different rows"
+      else
+        bad "find/snapshot distinct fingerprints for Delete buttons: $(cat "$TMP/v05-s2-find-before.json")"
+      fi
+
+      OLD_DEL_PATH="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["matches"][0]["path"] if d.get("matches") else "")' "$TMP/v05-s2-find-before.json")"
+      OLD_DEL_FP="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["matches"][0].get("fingerprint","") if d.get("matches") else "")' "$TMP/v05-s2-find-before.json")"
+
+      # Missing --fingerprint on --path or --index must exit 2
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$OLD_DEL_PATH" --role AXButton --json > "$TMP/v05-s2-path-nofp.json" 2>&1
+      rc=$?
+      [ "$rc" -eq 2 ] && ok "click --path without --fingerprint exits 2" || bad "click --path without --fingerprint (exit $rc)"
+
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --title "Delete" --index 0 --json > "$TMP/v05-s2-idx-nofp.json" 2>&1
+      rc=$?
+      [ "$rc" -eq 2 ] && ok "click --index without --fingerprint exits 2" || bad "click --index without --fingerprint (exit $rc)"
+
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --target-role AXTextField --index 0 --text "x" --dry-run --json > "$TMP/v05-s2-paste-idx-nofp.json" 2>&1
+      rc=$?
+      [ "$rc" -eq 2 ] && ok "paste --index without --fingerprint exits 2" || bad "paste --index without --fingerprint (exit $rc)"
+
+      # Prepend a new row at top of list; stale --path and --index with old fingerprint must both exit 5 and leave UI unchanged
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier prepend-row-btn --json > "$TMP/v05-s2-prepend.json" 2>&1
+      sleep 0.2
+
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --path "$OLD_DEL_PATH" --role AXButton --fingerprint "${OLD_DEL_FP:-stale-fp}" --json > "$TMP/v05-s2-stale-path.json" 2>&1
+      rc_path=$?
+      row_status1="$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier row-action-label --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      if [ "$rc_path" -eq 5 ] && [ "$row_status1" = "No Row Deleted" ]; then
+        ok "stale --path after row prepend is rejected (exit 5) with UI unchanged"
+      else
+        bad "stale --path after row prepend (exit $rc_path, status=$row_status1): $(cat "$TMP/v05-s2-stale-path.json")"
+      fi
+
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --title "Delete" --index 0 --fingerprint "${OLD_DEL_FP:-stale-fp}" --json > "$TMP/v05-s2-stale-idx.json" 2>&1
+      rc_idx=$?
+      row_status2="$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier row-action-label --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      if [ "$rc_idx" -eq 5 ] && [ "$row_status2" = "No Row Deleted" ]; then
+        ok "stale --index after row prepend is rejected (exit 5) with UI unchanged"
+      else
+        bad "stale --index after row prepend (exit $rc_idx, status=$row_status2): $(cat "$TMP/v05-s2-stale-idx.json")"
+      fi
+
+      # Section 3: hung subtree (>5s) marks find incomplete and makes click exit 5 even with --index
+      "$FIXTURE_BIN" > "$TMP/slow-fixture.out" 2>"$TMP/slow-fixture.err" &
+      SLOW_PID=$!
+      slow_ready=0
+      for _ in $(seq 1 50); do
+        if grep -q "^READY " "$TMP/slow-fixture.out" 2>/dev/null; then slow_ready=1; break; fi
+        sleep 0.2
+      done
+      if [ "$slow_ready" -eq 1 ]; then
+        SLOW_TOGGLE_FP="$("$BIN" find --pid "$SLOW_PID" --window-title "axctl Test Fixture" --identifier toggle-btn --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["fingerprint"])' 2>/dev/null || true)"
+        "$BIN" click --pid "$SLOW_PID" --window-title "axctl Test Fixture" --identifier arm-slow-btn --json >/dev/null 2>&1
+        sleep 0.1
+        "$BIN" find --pid "$SLOW_PID" --window-title "axctl Test Fixture" --identifier toggle-btn --json > "$TMP/v05-s3-find.json" 2>"$TMP/v05-s3-find.err"
+        rc_find=$?
+        if python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("incomplete") is True, d
+' "$TMP/v05-s3-find.json"; then
+          ok "find reports incomplete: true when a subtree hangs >5s"
+        else
+          bad "find incomplete on hung subtree (exit $rc_find): $(cat "$TMP/v05-s3-find.json")"
+        fi
+
+        # Restart slow fixture fresh so the second call also hits a clean >5s hang
+        kill "$SLOW_PID" >/dev/null 2>&1 || true
+        wait "$SLOW_PID" >/dev/null 2>&1 || true
+        "$FIXTURE_BIN" > "$TMP/slow-fixture2.out" 2>"$TMP/slow-fixture2.err" &
+        SLOW_PID=$!
+        for _ in $(seq 1 50); do
+          if grep -q "^READY " "$TMP/slow-fixture2.out" 2>/dev/null; then break; fi
+          sleep 0.2
+        done
+        SLOW_TOGGLE_FP2="$("$BIN" find --pid "$SLOW_PID" --window-title "axctl Test Fixture" --identifier toggle-btn --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["fingerprint"])' 2>/dev/null || true)"
+        "$BIN" click --pid "$SLOW_PID" --window-title "axctl Test Fixture" --identifier arm-slow-btn --json >/dev/null 2>&1
+        sleep 0.1
+        "$BIN" click --pid "$SLOW_PID" --window-title "axctl Test Fixture" --identifier toggle-btn --index 0 --fingerprint "$SLOW_TOGGLE_FP2" --json > "$TMP/v05-s3-click.json" 2>"$TMP/v05-s3-click.err"
+        rc_click=$?
+        if [ "$rc_click" -eq 5 ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d.get("incomplete") is True, d
+' "$TMP/v05-s3-click.json"; then
+          ok "click refuses with exit 5 on incomplete tree even with --index"
+        else
+          bad "click incomplete refusal (exit $rc_click): $(cat "$TMP/v05-s3-click.json")"
+        fi
+        kill "$SLOW_PID" >/dev/null 2>&1 || true
+        wait "$SLOW_PID" >/dev/null 2>&1 || true
+      else
+        bad "slow fixture failed to start"
+      fi
+
+      # Section 4: paste re-verifies frontmost and focus right before pressing Paste
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier clear-inputs-btn --json >/dev/null 2>&1
+      printf 'S4-CLIP-SENTINEL' | pbcopy
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier focus-steal-toggle --json >/dev/null 2>&1
+      sleep 0.05
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --target-identifier input-a --text "SHOULD-NOT-PASTE" --json > "$TMP/v05-s4-paste.json" 2>&1
+      rc_s4=$?
+      s4_clip="$(pbpaste)"
+      s4_a="$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-a --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      s4_b="$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-b --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier focus-steal-toggle --json >/dev/null 2>&1
+      if [ "$rc_s4" -eq 6 ] && [ -z "$s4_a" ] && [ -z "$s4_b" ] && [ "$s4_clip" = "S4-CLIP-SENTINEL" ]; then
+        ok "paste aborts (exit 6) with both fields unchanged and clipboard restored when focus moves after clipboard write"
+      else
+        bad "paste focus-steal check (exit $rc_s4, a=$s4_a, b=$s4_b, clip=$s4_clip): $(cat "$TMP/v05-s4-paste.json")"
+      fi
+
+      # Untargeted paste also detects focus moving before Paste
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier clear-inputs-btn --json >/dev/null 2>&1
+      printf 'S4-UNTARGETED-CLIP' | pbcopy
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier focus-steal-toggle --json >/dev/null 2>&1
+      sleep 0.05
+      "$BIN" paste --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --text "SHOULD-NOT-PASTE-2" --json > "$TMP/v05-s4-paste-untargeted.json" 2>&1
+      rc_s4u=$?
+      s4u_clip="$(pbpaste)"
+      s4u_a="$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-a --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      s4u_b="$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier input-b --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier focus-steal-toggle --json >/dev/null 2>&1
+      if [ "$rc_s4u" -eq 6 ] && [ -z "$s4u_a" ] && [ -z "$s4u_b" ] && [ "$s4u_clip" = "S4-UNTARGETED-CLIP" ]; then
+        ok "untargeted paste aborts (exit 6) with both fields unchanged and clipboard restored when focus moves"
+      else
+        bad "untargeted paste focus-steal check (exit $rc_s4u, a=$s4u_a, b=$s4u_b, clip=$s4u_clip): $(cat "$TMP/v05-s4-paste-untargeted.json")"
+      fi
+
+      # Section 5: AXUIElementPerformAction timeout returns exit 7 with outcome: unknown and counter incremented by 1
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier slow-click-btn --json > "$TMP/v05-s5-click.json" 2>&1
+      rc_s5=$?
+      sleep 2
+      s5_val="$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier slow-click-label --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      if [ "$rc_s5" -eq 7 ] && [ "$s5_val" = "Slow Clicks: 1" ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d.get("outcome") == "unknown" and d.get("exit_code") == 7, d
+' "$TMP/v05-s5-click.json"; then
+        ok "click timeout returns exit 7 with outcome: unknown and counter incremented once"
+      else
+        bad "click timeout unknown outcome (exit $rc_s5, val=$s5_val): $(cat "$TMP/v05-s5-click.json")"
       fi
     fi
 

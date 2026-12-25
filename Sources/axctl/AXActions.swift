@@ -42,8 +42,14 @@ func elementSummary(_ n: AXNode, index: Int? = nil, maxLabel: Int = 80) -> Strin
     return "\(prefix)[\(n.path)] \(n.role ?? "?")" + (label.isEmpty ? "" : " \"\(label.prefix(maxLabel))\"")
 }
 
-/// Shared unique-match selector for click and paste. Refuses truncated trees and multiple matches unless --index is given.
-func selectUniqueMatch(_ hits: [AXNode], truncated: Bool, args: Arguments) throws -> AXNode {
+/// Shared unique-match selector for click and paste. Always refuses incomplete trees; refuses truncated trees and multiple matches unless --index is given.
+func selectUniqueMatch(_ hits: [AXNode], truncated: Bool, incomplete: Bool, args: Arguments) throws -> AXNode {
+    if incomplete {
+        throw AXCtlError(
+            "accessibility tree read was incomplete; refusing to act (even with --index)",
+            code: ExitCode.noMatch,
+            details: ["incomplete": true, "matches": hits.count])
+    }
     let hasIndex = args.has("index")
     if truncated && !hasIndex {
         throw AXCtlError(
@@ -122,9 +128,29 @@ func reportAborted(_ args: Arguments, action: String, reason: String? = nil) -> 
     exit(ExitCode.failure)
 }
 
+func requireFingerprintIfPositional(_ args: Arguments) throws {
+    if args.has("path") || args.has("index") {
+        guard let fp = args.value("fingerprint"), !fp.isEmpty else {
+            throw AXCtlError("--fingerprint is required when using --path or --index", code: ExitCode.usage)
+        }
+    }
+}
+
+func verifyFingerprint(_ target: AXNode, args: Arguments) throws {
+    guard let expected = args.value("fingerprint"), !expected.isEmpty else { return }
+    let actual = axFingerprint(target.element)
+    guard actual == expected else {
+        throw AXCtlError(
+            "element fingerprint mismatch (expected \(expected), got \(actual)); UI may have changed, re-read with snapshot or find first",
+            code: ExitCode.noMatch,
+            details: ["expected_fingerprint": expected, "actual_fingerprint": actual, "path": target.path])
+    }
+}
+
 func runClick(_ args: Arguments) throws {
-    try args.validate(allowedOptions: ["app", "pid", "window-id", "window-title", "path", "role", "identifier", "title", "contains", "index", "max-depth", "max-nodes", "manual-ax", "dry-run", "confirm", "json"])
+    try args.validate(allowedOptions: ["app", "pid", "window-id", "window-title", "path", "fingerprint", "role", "identifier", "title", "contains", "index", "max-depth", "max-nodes", "manual-ax", "dry-run", "confirm", "json"])
     try checkActionMode(args)
+    try requireFingerprintIfPositional(args)
     try requireTrust()
     let app = try resolveTargetApp(args, strict: true)
     let target: AXNode
@@ -147,12 +173,13 @@ func runClick(_ args: Arguments) throws {
     } else {
         let query = try queryFromArgs(args)
         let roots = try searchRoots(args, app: app, strict: true)
-        let (hits, truncated) = searchApp(query: query, roots: roots,
+        let (hits, truncated, incomplete) = searchApp(query: query, roots: roots,
                                           maxDepth: try args.int("max-depth", default: 40),
                                           maxNodes: try args.int("max-nodes", default: 20000, min: 1))
-        target = try selectUniqueMatch(hits, truncated: truncated, args: args)
+        target = try selectUniqueMatch(hits, truncated: truncated, incomplete: incomplete, args: args)
         matchCount = hits.count
     }
+    try verifyFingerprint(target, args: args)
     let actions = axActions(target.element)
     guard actions.contains(kAXPressAction) else {
         throw AXCtlError(
@@ -182,6 +209,12 @@ func runClick(_ args: Arguments) throws {
         }
     }
     let err = AXUIElementPerformAction(target.element, kAXPressAction as CFString)
+    if err == .cannotComplete {
+        throw AXCtlError(
+            "AXPress on [\(target.path)] timed out (kAXErrorCannotComplete); the click may already have taken effect — re-read the UI before deciding, do not retry blindly",
+            code: ExitCode.actionUnknown,
+            details: ["outcome": "unknown", "action": "AXPress", "path": target.path, "supported_actions": actions])
+    }
     guard err == .success else {
         throw AXCtlError("AXPress failed on [\(target.path)] with AXError \(err.rawValue)", code: ExitCode.actionFailed,
                          details: ["supported_actions": actions])
@@ -194,6 +227,22 @@ func runClick(_ args: Arguments) throws {
         emitJSON(d)
     } else {
         print("pressed [\(target.path)] \(target.role ?? "") \(target.title ?? target.description ?? "")".trimmingCharacters(in: .whitespaces))
+    }
+}
+
+/// Polls a lightweight AX attribute until the app responds or maxSeconds elapses.
+func waitUntilAppResponsive(_ appEl: AXUIElement, maxSeconds: Double = 10.0) {
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(appEl, &pid) == .success else { return }
+    let probe = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(probe, 1.0)
+    let deadline = Date().addingTimeInterval(maxSeconds)
+    while Date() < deadline {
+        var value: AnyObject?
+        if AXUIElementCopyAttributeValue(probe, kAXRoleAttribute as CFString, &value) == .success {
+            return
+        }
+        usleep(200_000)
     }
 }
 
@@ -293,8 +342,9 @@ func payloadSummary(_ content: PasteContent) -> (text: String, json: [String: An
 }
 
 func runPaste(_ args: Arguments) throws {
-    try args.validate(allowedOptions: ["app", "pid", "window-id", "window-title", "text", "stdin", "image", "file", "path", "target-role", "target-identifier", "target-title", "index", "restore-delay-ms", "max-depth", "max-nodes", "manual-ax", "dry-run", "confirm", "json"])
+    try args.validate(allowedOptions: ["app", "pid", "window-id", "window-title", "text", "stdin", "image", "file", "path", "fingerprint", "target-role", "target-identifier", "target-title", "index", "restore-delay-ms", "max-depth", "max-nodes", "manual-ax", "dry-run", "confirm", "json"])
     try checkActionMode(args)
+    try requireFingerprintIfPositional(args)
     let delayMs = try args.int("restore-delay-ms", default: 250, min: 0, max: 10000)
     let content = try readPasteContent(args)
     let targetPath = args.value("path")
@@ -323,10 +373,13 @@ func runPaste(_ args: Arguments) throws {
         targetNode = candidate
     } else if wantsTarget {
         let q = ElementQuery(role: args.value("target-role"), identifier: args.value("target-identifier"), title: args.value("target-title"), contains: nil)
-        let (hits, truncated) = searchApp(query: q, roots: roots,
+        let (hits, truncated, incomplete) = searchApp(query: q, roots: roots,
                                           maxDepth: try args.int("max-depth", default: 40),
                                           maxNodes: try args.int("max-nodes", default: 20000, min: 1))
-        targetNode = try selectUniqueMatch(hits, truncated: truncated, args: args)
+        targetNode = try selectUniqueMatch(hits, truncated: truncated, incomplete: incomplete, args: args)
+    }
+    if let target = targetNode {
+        try verifyFingerprint(target, args: args)
     }
 
     if dryRun {
@@ -373,7 +426,11 @@ func runPaste(_ args: Arguments) throws {
         }
     }
 
+    let lock = try ClipboardLock()
+    defer { lock.unlock() }
+
     var focusedPath: String? = nil
+    var initialFocused: AXUIElement? = nil
     if let target = targetNode {
         bringToFront(app)
         let focusErr = AXUIElementSetAttributeValue(target.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
@@ -395,6 +452,10 @@ func runPaste(_ args: Arguments) throws {
     } else {
         bringToFront(app)
         usleep(100_000)
+        if let fRef = axCopy(appEl, kAXFocusedUIElementAttribute),
+           CFGetTypeID(fRef) == AXUIElementGetTypeID() {
+            initialFocused = (fRef as! AXUIElement)
+        }
     }
 
     // Menu validation can lag behind activation by about a second, so wait briefly
@@ -407,8 +468,6 @@ func runPaste(_ args: Arguments) throws {
         throw AXCtlError("Paste menu item is disabled in \(app.name), so nothing was pasted", code: ExitCode.actionFailed)
     }
 
-    let lock = try ClipboardLock()
-    defer { lock.unlock() }
     let snapshot = snapshotPasteboard()
     var restored = false
     defer {
@@ -418,11 +477,43 @@ func runPaste(_ args: Arguments) throws {
     let writtenChange = NSPasteboard.general.changeCount
     // Give the target app a moment to notice the new pasteboard contents.
     usleep(50_000)
+    guard axBool(appEl, kAXFrontmostAttribute) == true else {
+        throw AXCtlError("target app \(app.name) is no longer frontmost; aborting paste and restoring clipboard", code: ExitCode.actionFailed)
+    }
+    if let target = targetNode {
+        guard isElementFocused(target.element, in: appEl) else {
+            throw AXCtlError(
+                "focus moved away from target [\(target.path)] before paste; aborting paste and restoring clipboard",
+                code: ExitCode.actionFailed,
+                details: ["path": target.path])
+        }
+    } else {
+        var currentFocused: AXUIElement? = nil
+        if let fRef = axCopy(appEl, kAXFocusedUIElementAttribute),
+           CFGetTypeID(fRef) == AXUIElementGetTypeID() {
+            currentFocused = (fRef as! AXUIElement)
+        }
+        let unchanged: Bool
+        if let initial = initialFocused, let current = currentFocused {
+            unchanged = CFEqual(initial, current)
+        } else {
+            unchanged = (initialFocused == nil && currentFocused == nil)
+        }
+        guard unchanged else {
+            throw AXCtlError("focused element changed in \(app.name) before paste; aborting paste and restoring clipboard", code: ExitCode.actionFailed)
+        }
+    }
     if axBool(pasteItem, kAXEnabledAttribute) == false {
         throw AXCtlError("Paste menu item is disabled in \(app.name), so nothing was pasted", code: ExitCode.actionFailed)
     }
     let err = AXUIElementPerformAction(pasteItem, kAXPressAction as CFString)
-    usleep(useconds_t(delayMs) * 1000)
+    if err == .cannotComplete {
+        // The paste may still be processed once the app unblocks; wait for responsiveness
+        // (up to 10s) before restoring the previous clipboard so it doesn't paste stale content.
+        waitUntilAppResponsive(appEl, maxSeconds: 10.0)
+    } else {
+        usleep(useconds_t(delayMs) * 1000)
+    }
     var skippedRestore = false
     if NSPasteboard.general.changeCount != writtenChange {
         // Something else wrote to the pasteboard meanwhile; keep that newer content.
@@ -430,6 +521,17 @@ func runPaste(_ args: Arguments) throws {
         restored = true
     } else {
         restored = restorePasteboard(snapshot)
+    }
+    if err == .cannotComplete {
+        throw AXCtlError(
+            "AXPress on the Paste menu item timed out (kAXErrorCannotComplete); the paste may already have taken effect — re-read the UI before deciding, do not retry blindly",
+            code: ExitCode.actionUnknown,
+            details: [
+                "outcome": "unknown",
+                "action": "paste",
+                "clipboard_restored": restored && !skippedRestore,
+                "restore_skipped_clipboard_changed": skippedRestore,
+            ])
     }
     guard err == .success else {
         throw AXCtlError("AXPress on the Paste menu item failed with AXError \(err.rawValue)", code: ExitCode.actionFailed)

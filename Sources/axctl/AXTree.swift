@@ -1,18 +1,36 @@
 import Foundation
 import ApplicationServices
+import CryptoKit
 
 let maxValueLength = 500
 
 // MARK: - Attribute readers
 
-func axCopy(_ element: AXUIElement, _ attribute: String) -> AnyObject? {
-    var value: AnyObject?
-    let err = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
-    return err == .success ? value : nil
+final class AXReadTracker {
+    var incomplete = false
+    var abortedOnCannotComplete = false
+
+    func record(_ err: AXError) {
+        if err == .cannotComplete {
+            incomplete = true
+            abortedOnCannotComplete = true
+        } else if err == .invalidUIElement {
+            incomplete = true
+        }
+    }
 }
 
-func axString(_ element: AXUIElement, _ attribute: String) -> String? {
-    guard let v = axCopy(element, attribute) else { return nil }
+func axCopy(_ element: AXUIElement, _ attribute: String, tracker: AXReadTracker? = nil) -> AnyObject? {
+    if tracker?.abortedOnCannotComplete == true { return nil }
+    var value: AnyObject?
+    let err = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+    if err == .success { return value }
+    tracker?.record(err)
+    return nil
+}
+
+func axString(_ element: AXUIElement, _ attribute: String, tracker: AXReadTracker? = nil) -> String? {
+    guard let v = axCopy(element, attribute, tracker: tracker) else { return nil }
     if let s = v as? String { return s }
     if let a = v as? NSAttributedString { return a.string }
     if let n = v as? NSNumber { return n.stringValue }
@@ -20,18 +38,19 @@ func axString(_ element: AXUIElement, _ attribute: String) -> String? {
     return nil
 }
 
-func axBool(_ element: AXUIElement, _ attribute: String) -> Bool? {
-    guard let v = axCopy(element, attribute) else { return nil }
+func axBool(_ element: AXUIElement, _ attribute: String, tracker: AXReadTracker? = nil) -> Bool? {
+    guard let v = axCopy(element, attribute, tracker: tracker) else { return nil }
     return (v as? NSNumber)?.boolValue
 }
 
-func axChildren(_ element: AXUIElement) -> [AXUIElement] {
-    guard let v = axCopy(element, kAXChildrenAttribute) else { return [] }
+func axChildren(_ element: AXUIElement, tracker: AXReadTracker? = nil) -> [AXUIElement] {
+    guard let v = axCopy(element, kAXChildrenAttribute, tracker: tracker) else { return [] }
     return (v as? [AXUIElement]) ?? []
 }
 
-func axFrame(_ element: AXUIElement) -> [String: Double]? {
-    guard let posRef = axCopy(element, kAXPositionAttribute), let sizeRef = axCopy(element, kAXSizeAttribute),
+func axFrame(_ element: AXUIElement, tracker: AXReadTracker? = nil) -> [String: Double]? {
+    guard let posRef = axCopy(element, kAXPositionAttribute, tracker: tracker),
+          let sizeRef = axCopy(element, kAXSizeAttribute, tracker: tracker),
           CFGetTypeID(posRef) == AXValueGetTypeID(), CFGetTypeID(sizeRef) == AXValueGetTypeID() else { return nil }
     var point = CGPoint.zero
     var size = CGSize.zero
@@ -69,16 +88,16 @@ struct AXNode {
     let focused: Bool?
     let enabled: Bool?
 
-    init(element: AXUIElement, path: String, depth: Int) {
+    init(element: AXUIElement, path: String, depth: Int, tracker: AXReadTracker? = nil) {
         self.element = element
         self.path = path
         self.depth = depth
-        role = axString(element, kAXRoleAttribute)
-        subrole = axString(element, kAXSubroleAttribute)
-        title = axString(element, kAXTitleAttribute)
-        description = axString(element, kAXDescriptionAttribute)
-        identifier = axString(element, kAXIdentifierAttribute)
-        if let v = axString(element, kAXValueAttribute) {
+        role = axString(element, kAXRoleAttribute, tracker: tracker)
+        subrole = axString(element, kAXSubroleAttribute, tracker: tracker)
+        title = axString(element, kAXTitleAttribute, tracker: tracker)
+        description = axString(element, kAXDescriptionAttribute, tracker: tracker)
+        identifier = axString(element, kAXIdentifierAttribute, tracker: tracker)
+        if let v = axString(element, kAXValueAttribute, tracker: tracker) {
             let (t, cut) = truncateValue(v)
             value = t
             valueTruncated = cut
@@ -86,9 +105,9 @@ struct AXNode {
             value = nil
             valueTruncated = false
         }
-        frame = axFrame(element)
-        focused = axBool(element, kAXFocusedAttribute)
-        enabled = axBool(element, kAXEnabledAttribute)
+        frame = axFrame(element, tracker: tracker)
+        focused = axBool(element, kAXFocusedAttribute, tracker: tracker)
+        enabled = axBool(element, kAXEnabledAttribute, tracker: tracker)
     }
 
     var dictionary: [String: Any] {
@@ -122,23 +141,67 @@ struct AXNode {
 
 func quote(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
 
-/// Depth-first walk. Stops at maxDepth and after maxNodes nodes.
-func walkAX(_ root: AXUIElement, rootPath: String, maxDepth: Int, maxNodes: Int) -> (nodes: [AXNode], truncated: Bool) {
+private func axElementSignature(_ element: AXUIElement) -> String {
+    let role = axString(element, kAXRoleAttribute) ?? ""
+    let identifier = axString(element, kAXIdentifierAttribute) ?? ""
+    let title = axString(element, kAXTitleAttribute) ?? ""
+    let desc = axString(element, kAXDescriptionAttribute) ?? ""
+    let staticText = role == "AXStaticText" ? (axString(element, kAXValueAttribute) ?? "") : ""
+    return "\(role.count):\(role)|\(identifier.count):\(identifier)|\(title.count):\(title)|\(desc.count):\(desc)|\(staticText.count):\(staticText)"
+}
+
+/// Computes a coordinate-free content fingerprint from the element, its ancestors, and its siblings.
+func axFingerprint(_ element: AXUIElement) -> String {
+    let selfSig = axElementSignature(element)
+    var ancestorSigs: [String] = []
+    var immediateParent: AXUIElement? = nil
+    var cur = element
+    for depth in 0..<64 {
+        guard let parentRef = axCopy(cur, kAXParentAttribute),
+              CFGetTypeID(parentRef) == AXUIElementGetTypeID() else { break }
+        let parent = parentRef as! AXUIElement
+        let parentRole = axString(parent, kAXRoleAttribute)
+        if parentRole == kAXApplicationRole { break }
+        if depth == 0 { immediateParent = parent }
+        ancestorSigs.append(axElementSignature(parent))
+        cur = parent
+    }
+    var siblingSigs: [String] = []
+    if let parent = immediateParent {
+        for sib in axChildren(parent).prefix(64) {
+            siblingSigs.append(axElementSignature(sib))
+        }
+    }
+    let canonical = "self=" + selfSig
+        + "\nancestors=" + ancestorSigs.joined(separator: ";")
+        + "\nsiblings=" + siblingSigs.joined(separator: ";")
+    let digest = SHA256.hash(data: Data(canonical.utf8))
+    return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+}
+
+/// Depth-first walk. Stops at maxDepth, after maxNodes nodes, or on the first kAXErrorCannotComplete.
+func walkAX(_ root: AXUIElement, rootPath: String, maxDepth: Int, maxNodes: Int) -> (nodes: [AXNode], truncated: Bool, incomplete: Bool) {
     var nodes: [AXNode] = []
     var truncated = false
+    let tracker = AXReadTracker()
     func visit(_ element: AXUIElement, path: String, depth: Int) {
+        if tracker.abortedOnCannotComplete { return }
         if nodes.count >= maxNodes { truncated = true; return }
-        nodes.append(AXNode(element: element, path: path, depth: depth))
+        nodes.append(AXNode(element: element, path: path, depth: depth, tracker: tracker))
+        if tracker.abortedOnCannotComplete { return }
+        let children = axChildren(element, tracker: tracker)
+        if tracker.abortedOnCannotComplete { return }
         if depth >= maxDepth {
-            if !axChildren(element).isEmpty { truncated = true }
+            if !children.isEmpty { truncated = true }
             return
         }
-        for (i, child) in axChildren(element).enumerated() {
+        for (i, child) in children.enumerated() {
+            if tracker.abortedOnCannotComplete { break }
             visit(child, path: path.isEmpty ? "\(i)" : "\(path).\(i)", depth: depth + 1)
         }
     }
     visit(root, path: rootPath, depth: 0)
-    return (nodes, truncated)
+    return (nodes, truncated, tracker.incomplete)
 }
 
 func appElement(_ app: TargetApp, manualAX: Bool = false) -> AXUIElement {
@@ -197,7 +260,7 @@ func runTree(_ args: Arguments) throws {
     let window = selected.element
     let label = selected.label
     let windowTitle = axString(window, kAXTitleAttribute)
-    let (nodes, truncated) = walkAX(window, rootPath: label, maxDepth: maxDepth, maxNodes: maxNodes)
+    let (nodes, truncated, incomplete) = walkAX(window, rootPath: label, maxDepth: maxDepth, maxNodes: maxNodes)
     if args.json {
         emitJSON([
             "ok": true,
@@ -205,11 +268,12 @@ func runTree(_ args: Arguments) throws {
             "window": ["label": label, "title": jsonNullable(windowTitle), "window_id": jsonNullable(selected.windowID)],
             "count": nodes.count,
             "truncated": truncated,
+            "incomplete": incomplete,
             "elements": nodes.map { $0.dictionary },
         ])
         return
     }
-    print("app=\(app.name) pid=\(app.pid) window=\(label) title=\(quote(windowTitle ?? "")) elements=\(nodes.count)\(truncated ? " truncated" : "")")
+    print("app=\(app.name) pid=\(app.pid) window=\(label) title=\(quote(windowTitle ?? "")) elements=\(nodes.count)\(truncated ? " truncated" : "")\(incomplete ? " incomplete" : "")")
     for n in nodes { print(n.textLine) }
 }
 
@@ -266,30 +330,41 @@ func resolveElementByPath(_ path: String, roots: [(AXUIElement, String)]) throws
           let root = roots.first(where: { $0.1 == rootLabel }) else {
         throw AXCtlError("no element at path \"\(path)\"", code: ExitCode.noMatch)
     }
+    let tracker = AXReadTracker()
     var current = root.0
     for seg in segments.dropFirst() {
         guard let idx = Int(seg), idx >= 0 else {
             throw AXCtlError("invalid element path \"\(path)\"", code: ExitCode.noMatch)
         }
-        let children = axChildren(current)
+        let children = axChildren(current, tracker: tracker)
+        if tracker.incomplete {
+            throw AXCtlError("accessibility tree read was incomplete while resolving path \"\(path)\"", code: ExitCode.noMatch, details: ["incomplete": true])
+        }
         guard idx < children.count else {
             throw AXCtlError("no element at path \"\(path)\"", code: ExitCode.noMatch)
         }
         current = children[idx]
     }
-    return AXNode(element: current, path: path, depth: segments.count - 1)
+    let node = AXNode(element: current, path: path, depth: segments.count - 1, tracker: tracker)
+    if tracker.incomplete {
+        throw AXCtlError("accessibility tree read was incomplete while reading path \"\(path)\"", code: ExitCode.noMatch, details: ["incomplete": true])
+    }
+    return node
 }
 
 /// Searches every window of the app (or the window picked by --window-title).
-func searchApp(query: ElementQuery, roots: [(AXUIElement, String)], maxDepth: Int, maxNodes: Int) -> (hits: [AXNode], truncated: Bool) {
+func searchApp(query: ElementQuery, roots: [(AXUIElement, String)], maxDepth: Int, maxNodes: Int) -> (hits: [AXNode], truncated: Bool, incomplete: Bool) {
     var hits: [AXNode] = []
     var truncated = false
+    var incomplete = false
     for (root, path) in roots {
-        let (nodes, wasTruncated) = walkAX(root, rootPath: path, maxDepth: maxDepth, maxNodes: maxNodes)
+        let (nodes, wasTruncated, wasIncomplete) = walkAX(root, rootPath: path, maxDepth: maxDepth, maxNodes: maxNodes)
         if wasTruncated { truncated = true }
+        if wasIncomplete { incomplete = true }
         hits.append(contentsOf: nodes.filter { query.matches($0) })
+        if wasIncomplete { break }
     }
-    return (hits, truncated)
+    return (hits, truncated, incomplete)
 }
 
 func runFind(_ args: Arguments) throws {
@@ -297,7 +372,7 @@ func runFind(_ args: Arguments) throws {
     try requireTrust()
     let app = try resolveTargetApp(args)
     let query = try queryFromArgs(args)
-    let (hits, truncated) = searchApp(query: query, roots: try searchRoots(args, app: app),
+    let (hits, truncated, incomplete) = searchApp(query: query, roots: try searchRoots(args, app: app),
                                           maxDepth: try args.int("max-depth", default: 40),
                                           maxNodes: try args.int("max-nodes", default: 20000, min: 1))
     if args.json {
@@ -305,18 +380,26 @@ func runFind(_ args: Arguments) throws {
         for (i, h) in hits.enumerated() {
             var d = h.dictionary
             d["index"] = i
+            d["fingerprint"] = axFingerprint(h.element)
             list.append(d)
         }
-        emitJSON(["ok": !hits.isEmpty, "app": app.name, "count": hits.count, "truncated": truncated, "matches": list])
+        emitJSON(["ok": !hits.isEmpty, "app": app.name, "count": hits.count, "truncated": truncated, "incomplete": incomplete, "matches": list])
         if hits.isEmpty { exit(ExitCode.noMatch) }
         return
     }
     if hits.isEmpty {
-        stderrLine("axctl: no element matched" + (truncated ? " (tree search was truncated)" : ""))
+        var reasons: [String] = []
+        if truncated { reasons.append("tree search was truncated") }
+        if incomplete { reasons.append("tree read was incomplete") }
+        let suffix = reasons.isEmpty ? "" : " (" + reasons.joined(separator: "; ") + ")"
+        stderrLine("axctl: no element matched\(suffix)")
         exit(ExitCode.noMatch)
     }
     if truncated {
         stderrLine("axctl: warning: tree search was truncated; results may be incomplete")
     }
-    for (i, h) in hits.enumerated() { print("#\(i) " + h.textLine.trimmingCharacters(in: .whitespaces)) }
+    if incomplete {
+        stderrLine("axctl: warning: accessibility tree read was incomplete; results may be missing elements")
+    }
+    for (i, h) in hits.enumerated() { print("#\(i) " + h.textLine.trimmingCharacters(in: .whitespaces) + " fp=\(axFingerprint(h.element))") }
 }

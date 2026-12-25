@@ -1,6 +1,17 @@
 import AppKit
 import Foundation
 
+final class SlowChildrenView: NSView {
+    var shouldHang = false
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityChildren() -> [Any]? {
+        if shouldHang {
+            Thread.sleep(forTimeInterval: 7.0)
+        }
+        return super.accessibilityChildren()
+    }
+}
+
 final class UnfocusableTextField: NSTextField {
     override var acceptsFirstResponder: Bool { false }
     override func becomeFirstResponder() -> Bool { false }
@@ -15,6 +26,16 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
     private var inputB: NSTextField!
     private var unfocusableInput: UnfocusableTextField!
     private var clickCount = 0
+    private var slowClickCount = 0
+    private var slowClickLabel: NSTextField!
+    private var rowActionLabel: NSTextField!
+    private var rowsContainer: NSView!
+    private var rowNames: [String] = ["Row Alpha", "Row Beta"]
+    private var slowView1: SlowChildrenView!
+    private var slowView2: SlowChildrenView!
+    private var stealFocusOnClipboard = false
+    private var lastPasteboardChange = 0
+    private var clipboardWatchTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -58,7 +79,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
 
     private func setupMainWindow() {
         let window = NSWindow(
-            contentRect: NSRect(x: 120, y: 220, width: 460, height: 320),
+            contentRect: NSRect(x: 120, y: 100, width: 460, height: 520),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -66,7 +87,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
         window.title = "axctl Test Fixture"
         window.setAccessibilityIdentifier("main-window")
 
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 320))
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 520))
 
         let status = NSTextField(labelWithString: "Initial Status")
         status.frame = NSRect(x: 20, y: 270, width: 240, height: 24)
@@ -125,6 +146,58 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
         content.addSubview(noFocus)
         self.unfocusableInput = noFocus
 
+        let rowStatus = NSTextField(labelWithString: "No Row Deleted")
+        rowStatus.frame = NSRect(x: 20, y: 435, width: 240, height: 24)
+        rowStatus.setAccessibilityIdentifier("row-action-label")
+        content.addSubview(rowStatus)
+        self.rowActionLabel = rowStatus
+
+        let prependBtn = NSButton(title: "Prepend Row", target: self, action: #selector(prependRow))
+        prependBtn.frame = NSRect(x: 280, y: 430, width: 150, height: 32)
+        prependBtn.setAccessibilityIdentifier("prepend-row-btn")
+        content.addSubview(prependBtn)
+
+        let listBox = NSView(frame: NSRect(x: 20, y: 315, width: 410, height: 110))
+        content.addSubview(listBox)
+        self.rowsContainer = listBox
+        rebuildRows()
+
+        let armSlowBtn = NSButton(title: "Arm Slow Subtree", target: self, action: #selector(armSlowSubtree))
+        armSlowBtn.frame = NSRect(x: 20, y: 2, width: 150, height: 28)
+        armSlowBtn.setAccessibilityIdentifier("arm-slow-btn")
+        content.addSubview(armSlowBtn)
+
+        let sv1 = SlowChildrenView(frame: NSRect(x: 180, y: 2, width: 20, height: 20))
+        sv1.setAccessibilityIdentifier("slow-subtree-1")
+        content.addSubview(sv1)
+        self.slowView1 = sv1
+
+        let sv2 = SlowChildrenView(frame: NSRect(x: 210, y: 2, width: 20, height: 20))
+        sv2.setAccessibilityIdentifier("slow-subtree-2")
+        content.addSubview(sv2)
+        self.slowView2 = sv2
+
+        let clearBtn = NSButton(title: "Clear Inputs", target: self, action: #selector(clearInputs))
+        clearBtn.frame = NSRect(x: 235, y: 2, width: 100, height: 28)
+        clearBtn.setAccessibilityIdentifier("clear-inputs-btn")
+        content.addSubview(clearBtn)
+
+        let stealBtn = NSButton(title: "Toggle Focus Steal", target: self, action: #selector(toggleFocusSteal))
+        stealBtn.frame = NSRect(x: 340, y: 2, width: 110, height: 28)
+        stealBtn.setAccessibilityIdentifier("focus-steal-toggle")
+        content.addSubview(stealBtn)
+
+        let slowLabel = NSTextField(labelWithString: "Slow Clicks: 0")
+        slowLabel.frame = NSRect(x: 20, y: 480, width: 220, height: 24)
+        slowLabel.setAccessibilityIdentifier("slow-click-label")
+        content.addSubview(slowLabel)
+        self.slowClickLabel = slowLabel
+
+        let slowBtn = NSButton(title: "Slow Click", target: self, action: #selector(slowClickAction))
+        slowBtn.frame = NSRect(x: 280, y: 476, width: 150, height: 32)
+        slowBtn.setAccessibilityIdentifier("slow-click-btn")
+        content.addSubview(slowBtn)
+
         window.contentView = content
         self.mainWindow = window
     }
@@ -162,6 +235,13 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func slowClickAction() {
+        slowClickCount += 1
+        slowClickLabel.stringValue = "Slow Clicks: \(slowClickCount)"
+        NSAccessibility.post(element: slowClickLabel!, notification: .valueChanged)
+        Thread.sleep(forTimeInterval: 7.0)
+    }
+
     @objc private func toggleStatus() {
         clickCount += 1
         statusLabel.stringValue = "Clicked \(clickCount)"
@@ -176,6 +256,72 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
     @objc private func secondDuplicateClicked() {
         dupLabel.stringValue = "Second Duplicate Clicked"
         NSAccessibility.post(element: dupLabel!, notification: .valueChanged)
+    }
+
+    private func rebuildRows() {
+        for sub in rowsContainer.subviews { sub.removeFromSuperview() }
+        for (idx, name) in rowNames.enumerated() {
+            let y = CGFloat(max(0, 74 - idx * 34))
+            let rowBox = NSBox(frame: NSRect(x: 0, y: y, width: 410, height: 32))
+            rowBox.boxType = .custom
+            rowBox.isTransparent = true
+            rowBox.titlePosition = .noTitle
+            rowBox.contentViewMargins = .zero
+
+            let label = NSTextField(labelWithString: name)
+            label.frame = NSRect(x: 4, y: 4, width: 220, height: 22)
+            rowBox.contentView?.addSubview(label)
+
+            let delBtn = NSButton(title: "Delete", target: self, action: #selector(deleteRowClicked(_:)))
+            delBtn.frame = NSRect(x: 260, y: 0, width: 120, height: 30)
+            delBtn.tag = idx
+            rowBox.contentView?.addSubview(delBtn)
+
+            rowsContainer.addSubview(rowBox)
+        }
+    }
+
+    @objc private func armSlowSubtree() {
+        slowView1.shouldHang = true
+        slowView2.shouldHang = true
+    }
+
+    @objc private func clearInputs() {
+        inputA.stringValue = ""
+        inputB.stringValue = ""
+        mainWindow.makeFirstResponder(inputA)
+    }
+
+    @objc private func toggleFocusSteal() {
+        stealFocusOnClipboard.toggle()
+        if stealFocusOnClipboard {
+            lastPasteboardChange = NSPasteboard.general.changeCount
+            clipboardWatchTimer?.invalidate()
+            clipboardWatchTimer = Timer.scheduledTimer(withTimeInterval: 0.005, repeats: true) { [weak self] _ in
+                guard let self = self, self.stealFocusOnClipboard else { return }
+                let cc = NSPasteboard.general.changeCount
+                if cc != self.lastPasteboardChange {
+                    self.lastPasteboardChange = cc
+                    self.mainWindow.makeFirstResponder(self.inputB)
+                }
+            }
+        } else {
+            clipboardWatchTimer?.invalidate()
+            clipboardWatchTimer = nil
+        }
+    }
+
+    @objc private func prependRow() {
+        rowNames.insert("Row New", at: 0)
+        rebuildRows()
+    }
+
+    @objc private func deleteRowClicked(_ sender: NSButton) {
+        let idx = sender.tag
+        if idx >= 0 && idx < rowNames.count {
+            rowActionLabel.stringValue = "Deleted \(rowNames[idx])"
+            NSAccessibility.post(element: rowActionLabel!, notification: .valueChanged)
+        }
     }
 }
 
