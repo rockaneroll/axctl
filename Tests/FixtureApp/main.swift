@@ -26,6 +26,8 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
     private var inputB: NSTextField!
     private var unfocusableInput: UnfocusableTextField!
     private var clickCount = 0
+    private var slowClickCount = 0
+    private var slowClickLabel: NSTextField!
     private var rowActionLabel: NSTextField!
     private var rowsContainer: NSView!
     private var rowNames: [String] = ["Row Alpha", "Row Beta"]
@@ -77,7 +79,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
 
     private func setupMainWindow() {
         let window = NSWindow(
-            contentRect: NSRect(x: 120, y: 120, width: 460, height: 480),
+            contentRect: NSRect(x: 120, y: 100, width: 460, height: 520),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -85,7 +87,7 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
         window.title = "axctl Test Fixture"
         window.setAccessibilityIdentifier("main-window")
 
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 480))
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 520))
 
         let status = NSTextField(labelWithString: "Initial Status")
         status.frame = NSRect(x: 20, y: 270, width: 240, height: 24)
@@ -185,6 +187,17 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
         stealBtn.setAccessibilityIdentifier("focus-steal-toggle")
         content.addSubview(stealBtn)
 
+        let slowLabel = NSTextField(labelWithString: "Slow Clicks: 0")
+        slowLabel.frame = NSRect(x: 20, y: 480, width: 220, height: 24)
+        slowLabel.setAccessibilityIdentifier("slow-click-label")
+        content.addSubview(slowLabel)
+        self.slowClickLabel = slowLabel
+
+        let slowBtn = NSButton(title: "Slow Click", target: self, action: #selector(slowClickAction))
+        slowBtn.frame = NSRect(x: 280, y: 476, width: 150, height: 32)
+        slowBtn.setAccessibilityIdentifier("slow-click-btn")
+        content.addSubview(slowBtn)
+
         window.contentView = content
         self.mainWindow = window
     }
@@ -220,6 +233,13 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
             source.resume()
             signalSources.append(source)
         }
+    }
+
+    @objc private func slowClickAction() {
+        slowClickCount += 1
+        slowClickLabel.stringValue = "Slow Clicks: \(slowClickCount)"
+        NSAccessibility.post(element: slowClickLabel!, notification: .valueChanged)
+        Thread.sleep(forTimeInterval: 7.0)
     }
 
     @objc private func toggleStatus() {

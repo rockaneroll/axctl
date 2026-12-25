@@ -12,6 +12,7 @@ enum ExitCode {
     static let appNotFound: Int32 = 4
     static let noMatch: Int32 = 5
     static let actionFailed: Int32 = 6
+    static let actionUnknown: Int32 = 7
 }
 
 struct AXCtlError: Error {

@@ -1080,6 +1080,21 @@ assert d["ok"] is False and d.get("incomplete") is True, d
       else
         bad "untargeted paste focus-steal check (exit $rc_s4u, a=$s4u_a, b=$s4u_b, clip=$s4u_clip): $(cat "$TMP/v05-s4-paste-untargeted.json")"
       fi
+
+      # Section 5: AXUIElementPerformAction timeout returns exit 7 with outcome: unknown and counter incremented by 1
+      "$BIN" click --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier slow-click-btn --json > "$TMP/v05-s5-click.json" 2>&1
+      rc_s5=$?
+      sleep 2
+      s5_val="$("$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --identifier slow-click-label --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true)"
+      if [ "$rc_s5" -eq 7 ] && [ "$s5_val" = "Slow Clicks: 1" ] && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["ok"] is False and d.get("outcome") == "unknown" and d.get("exit_code") == 7, d
+' "$TMP/v05-s5-click.json"; then
+        ok "click timeout returns exit 7 with outcome: unknown and counter incremented once"
+      else
+        bad "click timeout unknown outcome (exit $rc_s5, val=$s5_val): $(cat "$TMP/v05-s5-click.json")"
+      fi
     fi
 
     kill "$FIXTURE_PID" >/dev/null 2>&1 || true

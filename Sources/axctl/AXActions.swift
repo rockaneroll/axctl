@@ -209,6 +209,12 @@ func runClick(_ args: Arguments) throws {
         }
     }
     let err = AXUIElementPerformAction(target.element, kAXPressAction as CFString)
+    if err == .cannotComplete {
+        throw AXCtlError(
+            "AXPress on [\(target.path)] timed out (kAXErrorCannotComplete); the click may already have taken effect — re-read the UI before deciding, do not retry blindly",
+            code: ExitCode.actionUnknown,
+            details: ["outcome": "unknown", "action": "AXPress", "path": target.path, "supported_actions": actions])
+    }
     guard err == .success else {
         throw AXCtlError("AXPress failed on [\(target.path)] with AXError \(err.rawValue)", code: ExitCode.actionFailed,
                          details: ["supported_actions": actions])
@@ -221,6 +227,22 @@ func runClick(_ args: Arguments) throws {
         emitJSON(d)
     } else {
         print("pressed [\(target.path)] \(target.role ?? "") \(target.title ?? target.description ?? "")".trimmingCharacters(in: .whitespaces))
+    }
+}
+
+/// Polls a lightweight AX attribute until the app responds or maxSeconds elapses.
+func waitUntilAppResponsive(_ appEl: AXUIElement, maxSeconds: Double = 10.0) {
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(appEl, &pid) == .success else { return }
+    let probe = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(probe, 1.0)
+    let deadline = Date().addingTimeInterval(maxSeconds)
+    while Date() < deadline {
+        var value: AnyObject?
+        if AXUIElementCopyAttributeValue(probe, kAXRoleAttribute as CFString, &value) == .success {
+            return
+        }
+        usleep(200_000)
     }
 }
 
@@ -485,7 +507,13 @@ func runPaste(_ args: Arguments) throws {
         throw AXCtlError("Paste menu item is disabled in \(app.name), so nothing was pasted", code: ExitCode.actionFailed)
     }
     let err = AXUIElementPerformAction(pasteItem, kAXPressAction as CFString)
-    usleep(useconds_t(delayMs) * 1000)
+    if err == .cannotComplete {
+        // The paste may still be processed once the app unblocks; wait for responsiveness
+        // (up to 10s) before restoring the previous clipboard so it doesn't paste stale content.
+        waitUntilAppResponsive(appEl, maxSeconds: 10.0)
+    } else {
+        usleep(useconds_t(delayMs) * 1000)
+    }
     var skippedRestore = false
     if NSPasteboard.general.changeCount != writtenChange {
         // Something else wrote to the pasteboard meanwhile; keep that newer content.
@@ -493,6 +521,17 @@ func runPaste(_ args: Arguments) throws {
         restored = true
     } else {
         restored = restorePasteboard(snapshot)
+    }
+    if err == .cannotComplete {
+        throw AXCtlError(
+            "AXPress on the Paste menu item timed out (kAXErrorCannotComplete); the paste may already have taken effect — re-read the UI before deciding, do not retry blindly",
+            code: ExitCode.actionUnknown,
+            details: [
+                "outcome": "unknown",
+                "action": "paste",
+                "clipboard_restored": restored && !skippedRestore,
+                "restore_skipped_clipboard_changed": skippedRestore,
+            ])
     }
     guard err == .success else {
         throw AXCtlError("AXPress on the Paste menu item failed with AXError \(err.rawValue)", code: ExitCode.actionFailed)
