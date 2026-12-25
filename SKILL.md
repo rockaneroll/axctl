@@ -45,7 +45,7 @@ description: Read and operate native macOS app windows through the Accessibility
 - macOS only (requires macOS 12 or newer).
 - Unavailable while the screen is locked; `doctor` reports `screen_locked`.
 - Custom-drawn interfaces and some Electron apps expose little or no accessibility tree by default. For Electron apps that support on-demand accessibility (such as VS Code), pass `--manual-ax` explicitly to set `AXManualAccessibility`. If `tree` or `snapshot` still returns only the window, stop and report that limitation instead of retrying.
-- No keystroke or keyboard-shortcut functionality. `axctl` only triggers `AXPress` and the Edit > Paste menu item, and does not provide synthetic input, bulk sending, or detection-evasion features.
+- No keystroke or keyboard-shortcut functionality. `axctl` only triggers `AXPress` and the Edit > Paste menu item, and does not provide synthetic input or bulk sending.
 
 ## Security
 
