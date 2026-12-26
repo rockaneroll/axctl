@@ -12,6 +12,12 @@ for f in scripts/*.sh Tests/*.sh; do
   esac
 done
 
+echo "== plugin packaging"
+version="$(sed -n 's/^let axctlVersion = "\([^"]*\)"/\1/p' Sources/axctl/Support.swift)"
+for f in plugin.json .claude-plugin/plugin.json .cursor-plugin/plugin.json .antigravity-plugin/plugin.json; do
+  grep -q "\"version\": \"$version\"" "$f" || { echo "version in $f is not $version"; status=1; }
+done
+
 if command -v swift >/dev/null 2>&1; then
   echo "== build"
   ./scripts/build.sh || status=1

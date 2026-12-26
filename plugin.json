@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "axctl",
+  "version": "0.5.0",
+  "description": "Read and operate native macOS app windows through the Accessibility API. Structured text instead of screenshots, with fail-closed clicks and pastes.",
+  "author": {
+    "name": "rockaneroll",
+    "url": "https://github.com/rockaneroll"
+  },
+  "homepage": "https://github.com/rockaneroll/axctl",
+  "repository": "https://github.com/rockaneroll/axctl",
+  "license": "MIT",
+  "keywords": ["accessibility", "macos", "cli", "agent-skill"]
+}

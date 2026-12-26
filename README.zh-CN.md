@@ -65,13 +65,24 @@ git clone https://github.com/rockaneroll/axctl.git
 cd axctl && make build
 ```
 
-### 4. 安装 skill
+### 4. 接入编程助手
 
-[skills.sh](https://www.skills.sh/rockaneroll/axctl/axctl) 上的 `axctl` 页面用下面的命令安装 skill。
+插件和 skill 只教助手怎么调用 `axctl`，`axctl` 命令本身还要按上面任一方式安装。
 
-```sh
-npx skills add rockaneroll/axctl --skill axctl
-```
+| 助手 | 安装方式 |
+| --- | --- |
+| Claude Code | `/plugin install axctl --marketplace rockaneroll/axctl` |
+| Codex | 先运行 `codex plugin marketplace add rockaneroll/axctl`，再运行 `codex plugin add axctl@axctl` |
+| GitHub Copilot CLI | 先运行 `copilot plugin marketplace add rockaneroll/axctl`，再运行 `copilot plugin install axctl@axctl` |
+| Antigravity | `agy plugin install https://github.com/rockaneroll/axctl` |
+| DeepSeek Harness | `npx skills add rockaneroll/axctl --skill axctl -g -a universal` |
+| Cursor 和其他助手 | `npx skills add rockaneroll/axctl --skill axctl` |
+
+装好后可以试试这几句：
+
+- 用 axctl 列出访达打开的窗口，告诉我每个窗口显示的是什么。
+- 用 axctl 读取最前面的文本编辑文稿，并做个总结。
+- 用 axctl 往文本编辑里粘贴一小段笔记，先给我看 dry run 的结果。
 
 ## 快速开始
 
@@ -148,9 +159,13 @@ axctl watch --app TextEdit --timeout 2 --json
 - `paste` 执行时内容会短暂经过系统剪贴板，贴完后会尝试还原原剪贴板，并在输出里报告 `clipboard_restored`。
 - `--confirm` 用于防误操作，不是安全边界。
 
+## 隐私
+
+`axctl` 只在你的 Mac 上运行，不发网络请求，也不收集数据或遥测信息。它会把读到的内容打印到终端，所以调用它的助手可能会把这些文字发给自己的模型服务商。有疑问或遇到问题，请提 [GitHub issue](https://github.com/rockaneroll/axctl/issues)。
+
 ## 编程助手接入
 
-[SKILL.md](SKILL.md) 写了编程助手调用 `axctl` 的顺序，包括先运行 `make install`、检查 `doctor`、按 `windows`、`snapshot`、`find` 定位，再执行写操作并复核结果。把这份文件放到助手的技能目录，或者直接让助手读取即可。
+[SKILL.md](skills/axctl/SKILL.md) 写了编程助手调用 `axctl` 的顺序，包括先确认命令已安装、运行 `doctor`、按 `windows`、`snapshot`、`find` 定位，再执行写操作并复核结果。把这份文件放到助手的技能目录，或者直接让助手读取即可。
 
 ## 许可
 

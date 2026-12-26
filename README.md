@@ -65,13 +65,24 @@ git clone https://github.com/rockaneroll/axctl.git
 cd axctl && make build
 ```
 
-### 4. Install the skill
+### 4. Add it to your coding agent
 
-The [skills.sh](https://www.skills.sh/rockaneroll/axctl/axctl) page for `axctl` installs the skill with:
+The plugin and the skill only teach the agent how to call `axctl`. Install the `axctl` command with one of the steps above as well.
 
-```sh
-npx skills add rockaneroll/axctl --skill axctl
-```
+| Agent | Install |
+| --- | --- |
+| Claude Code | `/plugin install axctl --marketplace rockaneroll/axctl` |
+| Codex | `codex plugin marketplace add rockaneroll/axctl`, then `codex plugin add axctl@axctl` |
+| GitHub Copilot CLI | `copilot plugin marketplace add rockaneroll/axctl`, then `copilot plugin install axctl@axctl` |
+| Antigravity | `agy plugin install https://github.com/rockaneroll/axctl` |
+| DeepSeek Harness | `npx skills add rockaneroll/axctl --skill axctl -g -a universal` |
+| Cursor and others | `npx skills add rockaneroll/axctl --skill axctl` |
+
+Then try one of these prompts:
+
+- Use axctl to list the open Finder windows and tell me what each one shows.
+- Use axctl to read the front TextEdit document and summarize it.
+- Use axctl to paste a short note into TextEdit. Show me a dry run first.
 
 ## Quick start
 
@@ -148,9 +159,13 @@ Every command supports `--json`. `tree`, `snapshot`, `find`, `click`, and `paste
 - While `paste` runs, the content briefly goes through the system clipboard. Afterward `axctl` tries to restore the previous clipboard and reports `clipboard_restored` in its output.
 - `--confirm` is there to prevent accidental actions. It isn't a security boundary.
 
+## Privacy
+
+`axctl` runs on your Mac, makes no network requests, and collects no data or telemetry. It prints what it reads to the terminal, so an agent that runs `axctl` can send that text to its own model provider. For questions or problems, open a [GitHub issue](https://github.com/rockaneroll/axctl/issues).
+
 ## Coding assistant integration
 
-[SKILL.md](SKILL.md) describes the order a coding assistant should call `axctl` in: run `make install` first, check `doctor`, locate the target with `windows`, `snapshot`, and `find`, then perform the write action and check the result. Put this file in the assistant's skills directory, or just have the assistant read it.
+[SKILL.md](skills/axctl/SKILL.md) describes the order a coding assistant should call `axctl` in: check that the command is installed, run `doctor`, locate the target with `windows`, `snapshot`, and `find`, then perform the write action and check the result. Put this file in the assistant's skills directory, or just have the assistant read it.
 
 ## License
 

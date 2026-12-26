@@ -15,7 +15,7 @@ metadata:
 
 ## Before you start
 
-- Install `axctl` onto `PATH` first by running `make install` in the repository (or `make install PREFIX=~/.local` if `/usr/local/bin` is not writable without `sudo`). All commands below assume `axctl` is on `PATH`.
+- Run `axctl --version`. If the command is missing, this skill alone can't install it. Ask the user before installing, then either build from source with `git clone https://github.com/rockaneroll/axctl.git && cd axctl && make install PREFIX=~/.local` (needs the Xcode Command Line Tools), or use the prebuilt binary and checksum on the [releases page](https://github.com/rockaneroll/axctl/releases). `~/.local/bin` must be on `PATH`.
 - Run `axctl doctor`. Exit code 3 means the terminal or host app running `axctl` lacks Accessibility permission. Ask the user to grant it in System Settings > Privacy & Security > Accessibility.
 - `doctor` also reports `screen_locked`. If it is true, stop. While the screen is locked, macOS blocks accessibility reads and foreground interaction.
 - Add `--json` to any command when you need to parse the output.

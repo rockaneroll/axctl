@@ -1,0 +1,15 @@
+{
+  "name": "axctl",
+  "owner": {
+    "name": "rockaneroll",
+    "url": "https://github.com/rockaneroll"
+  },
+  "description": "macOS Accessibility CLI and skill for coding agents.",
+  "plugins": [
+    {
+      "name": "axctl",
+      "source": "./",
+      "description": "Read and operate native macOS app windows through the Accessibility API."
+    }
+  ]
+}

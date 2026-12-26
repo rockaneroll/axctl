@@ -5,6 +5,7 @@
   "author": {
     "name": "rockaneroll"
   },
+  "logo": "assets/icon.png",
   "repository": "https://github.com/rockaneroll/axctl",
   "license": "MIT",
   "keywords": [
