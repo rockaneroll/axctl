@@ -17,7 +17,9 @@ version="$(sed -n 's/^let axctlVersion = "\([^"]*\)"/\1/p' Sources/axctl/Support
 for f in plugin.json .claude-plugin/plugin.json .cursor-plugin/plugin.json .antigravity-plugin/plugin.json plugins/axctl/.claude-plugin/plugin.json; do
   grep -q "\"version\": \"$version\"" "$f" || { echo "version in $f is not $version"; status=1; }
 done
-for f in .claude-plugin/plugin.json LICENSE skills/axctl/SKILL.md; do
+# The copied manifest may differ only by its icon line.
+grep -v '^  "icon": ' plugins/axctl/.claude-plugin/plugin.json | cmp .claude-plugin/plugin.json - || { echo "plugins/axctl/.claude-plugin/plugin.json differs from .claude-plugin/plugin.json"; status=1; }
+for f in LICENSE skills/axctl/SKILL.md; do
   cmp "$f" "plugins/axctl/$f" || { echo "plugins/axctl/$f differs from $f"; status=1; }
 done
 
