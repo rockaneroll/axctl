@@ -161,7 +161,7 @@ Every command supports `--json`. `tree`, `snapshot`, `find`, `click`, and `paste
 
 ## Privacy
 
-`axctl` runs on your Mac, makes no network requests, and collects no data or telemetry. It prints what it reads to the terminal, so an agent that runs `axctl` can send that text to its own model provider. For questions or problems, open a [GitHub issue](https://github.com/rockaneroll/axctl/issues).
+`axctl` runs on your Mac, makes no network requests, and collects no data or telemetry. It writes clipboard content to a file only when `axctl clipboard save <file>` is run, and that file stays on your Mac until you delete it. It prints what it reads to the terminal, so an agent that runs `axctl` can send that text to its own model provider. For questions or problems, open a [GitHub issue](https://github.com/rockaneroll/axctl/issues).
 
 ## Coding assistant integration
 

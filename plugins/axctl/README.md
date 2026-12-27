@@ -19,6 +19,10 @@ This plugin contains instructions only. Install the `axctl` command with the [RE
 - Makes no network requests. Saves the clipboard to a file only with `axctl clipboard save`.
 - Claude sees the text it prints. The plugin has no hooks, MCP server or scripts.
 
+## Privacy
+
+See the [Privacy](https://github.com/rockaneroll/axctl#privacy) section of the project README.
+
 ## Support
 
 [GitHub Issues](https://github.com/rockaneroll/axctl/issues). MIT license.

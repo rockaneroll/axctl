@@ -161,7 +161,7 @@ axctl watch --app TextEdit --timeout 2 --json
 
 ## 隐私
 
-`axctl` 只在你的 Mac 上运行，不发网络请求，也不收集数据或遥测信息。它会把读到的内容打印到终端，所以调用它的助手可能会把这些文字发给自己的模型服务商。有疑问或遇到问题，请提 [GitHub issue](https://github.com/rockaneroll/axctl/issues)。
+`axctl` 只在你的 Mac 上运行，不发网络请求，也不收集数据或遥测信息。只有运行 `axctl clipboard save <file>` 时，才会把剪贴板内容写到指定的文件里，文件会留在你的 Mac 上，直到你删除。它会把读到的内容打印到终端，所以调用它的助手可能会把这些文字发给自己的模型服务商。有疑问或遇到问题，请提 [GitHub issue](https://github.com/rockaneroll/axctl/issues)。
 
 ## 编程助手接入
 
