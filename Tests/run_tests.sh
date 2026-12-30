@@ -389,10 +389,10 @@ if [ "$doc" -eq 0 ]; then
       fi
       sleep 0.2
     done
-    # Wait briefly for both windows to register with WindowServer
+    # Wait briefly for all windows to register with WindowServer
     for _ in $(seq 1 25); do
       wcnt="$("$BIN" windows --pid "$FIXTURE_PID" --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("count", 0))' 2>/dev/null || echo 0)"
-      if [ "$wcnt" -ge 2 ]; then break; fi
+      if [ "$wcnt" -ge 3 ]; then break; fi
       sleep 0.2
     done
 
@@ -992,6 +992,81 @@ assert len(sn_dels) == 2 and sn_dels[0].get("fingerprint") == fp0 and sn_dels[1]
         ok "stale --index after row prepend is rejected (exit 5) with UI unchanged"
       else
         bad "stale --index after row prepend (exit $rc_idx, status=$row_status2): $(cat "$TMP/v05-s2-stale-idx.json")"
+      fi
+
+      # Close and minimize buttons have no title or identifier, only a subrole
+      "$BIN" find --pid "$FIXTURE_PID" --window-title "axctl Test Fixture" --role AXButton --json > "$TMP/window-buttons.json" 2>&1
+      if python3 -c '
+import json, sys
+m = json.load(open(sys.argv[1]))["matches"]
+fps = {b["subrole"]: b["fingerprint"] for b in m if b["subrole"] in ("AXCloseButton", "AXMinimizeButton")}
+assert len(fps) == 2 and len(set(fps.values())) == 2, fps
+' "$TMP/window-buttons.json" 2>"$TMP/window-buttons.err"; then
+        ok "close and minimize buttons have different fingerprints"
+      else
+        bad "close and minimize button fingerprints: $(cat "$TMP/window-buttons.err")"
+      fi
+
+      # Multi-column table: the row name and the Delete button are in different cells
+      TABLE=(--pid "$FIXTURE_PID" --window-title "axctl Table Window")
+      table_status() {
+        "$BIN" find "${TABLE[@]}" --identifier table-action-label --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["matches"][0]["value"])' 2>/dev/null || true
+      }
+      table_match() {
+        python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["matches"][int(sys.argv[2])][sys.argv[3]])' "$TMP/table-find.json" "$1" "$2" 2>/dev/null || true
+      }
+      "$BIN" find "${TABLE[@]}" --role AXButton --title "Delete" --json > "$TMP/table-find.json" 2>&1
+      "$BIN" snapshot "${TABLE[@]}" --json > "$TMP/table-snap.json" 2>&1
+      if python3 -c '
+import json, sys
+fps = [m["fingerprint"] for m in json.load(open(sys.argv[1]))["matches"]]
+assert len(fps) == 4 and len(set(fps)) == 3 and fps[2] == fps[3], fps
+snap = [e["fingerprint"] for e in json.load(open(sys.argv[2]))["elements"] if e["label"] == "Delete"]
+assert snap == fps, (snap, fps)
+' "$TMP/table-find.json" "$TMP/table-snap.json" 2>"$TMP/table-fp.err"; then
+        ok "table: Delete buttons in differently named rows have different fingerprints"
+      else
+        bad "table: Delete button fingerprints: $(cat "$TMP/table-fp.err")"
+      fi
+
+      # Two rows named "Copy" can't be told apart, so --path and --index must be refused for click and paste
+      COPY_PATH="$(table_match 2 path)"
+      COPY_FP="$(table_match 2 fingerprint)"
+      for how in "click --path $COPY_PATH --title Delete" "click --title Delete --index 3" "paste --path $COPY_PATH --target-title Delete --text x --dry-run"; do
+        # shellcheck disable=SC2086
+        "$BIN" $how "${TABLE[@]}" --fingerprint "$COPY_FP" --json > "$TMP/table-twin.json" 2>&1
+        rc=$?
+        if [ "$rc" -eq 5 ] && grep -q "same_fingerprint_path" "$TMP/table-twin.json" && [ "$(table_status)" = "No Table Row Deleted" ]; then
+          ok "table: ${how/ $COPY_PATH/} is refused when two rows share a fingerprint (exit 5)"
+        else
+          bad "table: $how with a shared fingerprint (exit $rc): $(cat "$TMP/table-twin.json")"
+        fi
+      done
+
+      # A row inserted on top moves every path down by one; the old path now points at "IMPORTANT"
+      FILE1_PATH="$(table_match 0 path)"
+      FILE1_FP="$(table_match 0 fingerprint)"
+      "$BIN" click "${TABLE[@]}" --identifier insert-table-row-btn --json >/dev/null 2>&1
+      sleep 0.2
+      for how in "--path $FILE1_PATH --title Delete" "--title Delete --index 0"; do
+        # shellcheck disable=SC2086
+        "$BIN" click $how "${TABLE[@]}" --fingerprint "$FILE1_FP" --json > "$TMP/table-stale.json" 2>&1
+        rc=$?
+        if [ "$rc" -eq 5 ] && grep -q "fingerprint mismatch" "$TMP/table-stale.json" && [ "$(table_status)" = "No Table Row Deleted" ]; then
+          ok "table: stale click ${how/ $FILE1_PATH/} after a row insert is rejected (exit 5) with UI unchanged"
+        else
+          bad "table: stale click $how after a row insert (exit $rc, status=$(table_status)): $(cat "$TMP/table-stale.json")"
+        fi
+      done
+
+      # After reading again, the same button works
+      "$BIN" find "${TABLE[@]}" --role AXButton --title "Delete" --json > "$TMP/table-find.json" 2>&1
+      "$BIN" click "${TABLE[@]}" --path "$(table_match 1 path)" --title Delete --fingerprint "$(table_match 1 fingerprint)" --json > "$TMP/table-fresh.json" 2>&1
+      rc=$?
+      if [ "$rc" -eq 0 ] && [ "$(table_match 1 fingerprint)" = "$FILE1_FP" ] && [ "$(table_status)" = "Deleted File 1" ]; then
+        ok "table: click --path works after reading again, and the row keeps its fingerprint"
+      else
+        bad "table: click --path after reading again (exit $rc, status=$(table_status)): $(cat "$TMP/table-fresh.json")"
       fi
 
       # Section 3: hung subtree (>5s) marks find incomplete and makes click exit 5 even with --index

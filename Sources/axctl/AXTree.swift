@@ -29,8 +29,33 @@ func axCopy(_ element: AXUIElement, _ attribute: String, tracker: AXReadTracker?
     return nil
 }
 
+/// Reads several attributes in one round trip. Attributes the element doesn't have are nil.
+func axCopyMany(_ element: AXUIElement, _ attributes: [String], tracker: AXReadTracker? = nil) -> [AnyObject?] {
+    let none = [AnyObject?](repeating: nil, count: attributes.count)
+    if tracker?.abortedOnCannotComplete == true { return none }
+    var values: CFArray?
+    let err = AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, [], &values)
+    guard err == .success, let list = values as? [AnyObject], list.count == attributes.count else {
+        tracker?.record(err)
+        return none
+    }
+    return list.map { value in
+        guard CFGetTypeID(value) == AXValueGetTypeID() else { return value }
+        // Safe: type id checked above.
+        let axValue = value as! AXValue
+        guard AXValueGetType(axValue) == .axError else { return value }
+        var valueError = AXError.success
+        if AXValueGetValue(axValue, .axError, &valueError) { tracker?.record(valueError) }
+        return nil
+    }
+}
+
 func axString(_ element: AXUIElement, _ attribute: String, tracker: AXReadTracker? = nil) -> String? {
-    guard let v = axCopy(element, attribute, tracker: tracker) else { return nil }
+    axText(axCopy(element, attribute, tracker: tracker))
+}
+
+private func axText(_ value: AnyObject?) -> String? {
+    guard let v = value else { return nil }
     if let s = v as? String { return s }
     if let a = v as? NSAttributedString { return a.string }
     if let n = v as? NSNumber { return n.stringValue }
@@ -142,41 +167,119 @@ struct AXNode {
 func quote(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
 
 private func axElementSignature(_ element: AXUIElement) -> String {
-    let role = axString(element, kAXRoleAttribute) ?? ""
-    let identifier = axString(element, kAXIdentifierAttribute) ?? ""
-    let title = axString(element, kAXTitleAttribute) ?? ""
-    let desc = axString(element, kAXDescriptionAttribute) ?? ""
-    let staticText = role == "AXStaticText" ? (axString(element, kAXValueAttribute) ?? "") : ""
+    let values = axCopyMany(element, [kAXRoleAttribute, kAXIdentifierAttribute, kAXTitleAttribute, kAXDescriptionAttribute])
+    let role = axText(values[0]) ?? ""
+    let identifier = axText(values[1]) ?? ""
+    let title = axText(values[2]) ?? ""
+    let desc = axText(values[3]) ?? ""
+    let staticText = role == kAXStaticTextRole ? (axString(element, kAXValueAttribute) ?? "") : ""
     return "\(role.count):\(role)|\(identifier.count):\(identifier)|\(title.count):\(title)|\(desc.count):\(desc)|\(staticText.count):\(staticText)"
 }
 
-/// Computes a coordinate-free content fingerprint from the element, its ancestors, and its siblings.
-func axFingerprint(_ element: AXUIElement) -> String {
-    let selfSig = axElementSignature(element)
-    var ancestorSigs: [String] = []
-    var immediateParent: AXUIElement? = nil
-    var cur = element
-    for depth in 0..<64 {
-        guard let parentRef = axCopy(cur, kAXParentAttribute),
-              CFGetTypeID(parentRef) == AXUIElementGetTypeID() else { break }
-        let parent = parentRef as! AXUIElement
-        let parentRole = axString(parent, kAXRoleAttribute)
-        if parentRole == kAXApplicationRole { break }
-        if depth == 0 { immediateParent = parent }
-        ancestorSigs.append(axElementSignature(parent))
-        cur = parent
+/// Text found inside table rows. Keeps one entry per row, so a command that fingerprints
+/// many elements reads each row only once.
+final class AXRowTextCache {
+    private var textByRow: [AXUIElement: String] = [:]
+
+    func text(of row: AXUIElement) -> String {
+        if let known = textByRow[row] { return known }
+        let text = axRowText(row)
+        textByRow[row] = text
+        return text
     }
-    var siblingSigs: [String] = []
-    if let parent = immediateParent {
-        for sib in axChildren(parent).prefix(64) {
-            siblingSigs.append(axElementSignature(sib))
+}
+
+/// Titles, descriptions, and text values of the first 64 elements inside a row.
+private func axRowText(_ row: AXUIElement) -> String {
+    let tracker = AXReadTracker()
+    var texts: [String?] = []
+    var visited = 0
+    var pending = Array(axChildren(row, tracker: tracker).reversed())
+    while visited < 64, !tracker.abortedOnCannotComplete, let element = pending.popLast() {
+        visited += 1
+        let values = axCopyMany(element, [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXChildrenAttribute], tracker: tracker)
+        texts += [axText(values[1]), axText(values[2])]
+        if let role = axText(values[0]), [kAXStaticTextRole, kAXTextFieldRole, kAXTextAreaRole].contains(role) {
+            texts.append(axString(element, kAXValueAttribute, tracker: tracker))
         }
+        pending += ((values[3] as? [AXUIElement]) ?? []).reversed()
     }
-    let canonical = "self=" + selfSig
-        + "\nancestors=" + ancestorSigs.joined(separator: ";")
-        + "\nsiblings=" + siblingSigs.joined(separator: ";")
+    return texts.compactMap { $0 }.filter { !$0.isEmpty }.map { "\($0.count):\($0)" }.joined(separator: "|")
+}
+
+/// Role and parent of an element. The parent is nil at the top of the tree.
+private func axRoleAndParent(_ element: AXUIElement) -> (role: String?, parent: AXUIElement?) {
+    let values = axCopyMany(element, [kAXRoleAttribute, kAXParentAttribute])
+    guard let ref = values[1], CFGetTypeID(ref) == AXUIElementGetTypeID() else { return (axText(values[0]), nil) }
+    return (axText(values[0]), (ref as! AXUIElement))
+}
+
+/// The element and its ancestors up to the window, and the closest table row among them.
+private func axLineage(_ element: AXUIElement) -> (chain: [AXUIElement], row: AXUIElement?) {
+    var chain: [AXUIElement] = []
+    var row: AXUIElement? = nil
+    var next: AXUIElement? = element
+    while let current = next, chain.count <= 64 {
+        let (role, parent) = axRoleAndParent(current)
+        if role == kAXApplicationRole { break }
+        chain.append(current)
+        if row == nil && role == kAXRowRole { row = current }
+        next = parent
+    }
+    return (chain, row)
+}
+
+/// Computes a coordinate-free content fingerprint from the element, its ancestors, its siblings,
+/// and the text of the table row it is in. The row text matters when the row's name and the
+/// element are in different cells: without it, the same button in every row looks identical.
+func axFingerprint(_ element: AXUIElement, rows: AXRowTextCache = AXRowTextCache()) -> String {
+    let (chain, row) = axLineage(element)
+    let ancestors = chain.dropFirst()
+    let siblings = ancestors.first.map { axChildren($0).prefix(64) } ?? []
+    var canonical = "self=" + axElementSignature(element)
+        + "\nancestors=" + ancestors.map { axElementSignature($0) }.joined(separator: ";")
+        + "\nsiblings=" + siblings.map { axElementSignature($0) }.joined(separator: ";")
+    // Window and scroll bar buttons often have nothing but a subrole to tell them apart.
+    if let subrole = axString(element, kAXSubroleAttribute), !subrole.isEmpty { canonical += "\nsubrole=" + subrole }
+    if let row = row { canonical += "\nrow=" + rows.text(of: row) }
     let digest = SHA256.hash(data: Data(canonical.utf8))
     return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+}
+
+/// Looks for another element under the roots with the same fingerprint as the target.
+/// Compares the cheap parts first, so most elements cost one read.
+func findFingerprintTwin(of target: AXNode, fingerprint: String, roots: [(AXUIElement, String)], maxNodes: Int) throws -> (path: String?, truncated: Bool) {
+    let tracker = AXReadTracker()
+    let rows = AXRowTextCache()
+    let targetSig = axElementSignature(target.element)
+    let targetRowText = axLineage(target.element).row.map { rows.text(of: $0) }
+    var visited = 0
+    var pending = Array(roots.reversed())
+    while let (element, path) = pending.popLast() {
+        if visited >= maxNodes { return (nil, true) }
+        visited += 1
+        let values = axCopyMany(element, [kAXRoleAttribute, kAXSubroleAttribute, kAXChildrenAttribute], tracker: tracker)
+        // An element that disappeared during the search can't be a twin, but a timeout
+        // means part of the tree was never read.
+        if tracker.abortedOnCannotComplete {
+            throw AXCtlError(
+                "accessibility tree read was incomplete while checking that the fingerprint is unique; refusing to act",
+                code: ExitCode.noMatch,
+                details: ["incomplete": true, "path": target.path])
+        }
+        if path != target.path,
+           axText(values[0]) == target.role,
+           axText(values[1]) == target.subrole,
+           !CFEqual(element, target.element),
+           axElementSignature(element) == targetSig,
+           axLineage(element).row.map({ rows.text(of: $0) }) == targetRowText,
+           axFingerprint(element, rows: rows) == fingerprint {
+            return (path, false)
+        }
+        let children = (values[2] as? [AXUIElement]) ?? []
+        for (i, child) in children.enumerated().reversed() { pending.append((child, "\(path).\(i)")) }
+    }
+    return (nil, false)
 }
 
 /// Depth-first walk. Stops at maxDepth, after maxNodes nodes, or on the first kAXErrorCannotComplete.
@@ -377,10 +480,11 @@ func runFind(_ args: Arguments) throws {
                                           maxNodes: try args.int("max-nodes", default: 20000, min: 1))
     if args.json {
         var list: [[String: Any]] = []
+        let rows = AXRowTextCache()
         for (i, h) in hits.enumerated() {
             var d = h.dictionary
             d["index"] = i
-            d["fingerprint"] = axFingerprint(h.element)
+            d["fingerprint"] = axFingerprint(h.element, rows: rows)
             list.append(d)
         }
         emitJSON(["ok": !hits.isEmpty, "app": app.name, "count": hits.count, "truncated": truncated, "incomplete": incomplete, "matches": list])
@@ -401,5 +505,6 @@ func runFind(_ args: Arguments) throws {
     if incomplete {
         stderrLine("axctl: warning: accessibility tree read was incomplete; results may be missing elements")
     }
-    for (i, h) in hits.enumerated() { print("#\(i) " + h.textLine.trimmingCharacters(in: .whitespaces) + " fp=\(axFingerprint(h.element))") }
+    let rows = AXRowTextCache()
+    for (i, h) in hits.enumerated() { print("#\(i) " + h.textLine.trimmingCharacters(in: .whitespaces) + " fp=\(axFingerprint(h.element, rows: rows))") }
 }

@@ -120,7 +120,7 @@ Every command supports `--json`. `tree`, `snapshot`, `find`, `click`, and `paste
 ### Write actions and argument rules
 
 - `--app` on `click` and `paste` only accepts an exact match (display name, bundle id, executable name, or pid, case-insensitive). If there are only partial matches, it exits with code 4 and lists the candidate apps. Read-only commands (`windows`, `tree`, `snapshot`, `find`, `watch`) still allow partial matches, but they write the app and pid they actually matched to stderr.
-- `snapshot` and `find` print a `fingerprint` for each element. It's computed from the roles, identifiers, titles, descriptions, and static text of the element itself, its ancestors, and its siblings, and it doesn't include coordinates. When `click` and `paste` use `--path` or `--index`, they need `--fingerprint <fp>`. A missing fingerprint exits with code 2, and a mismatch exits with code 5 and tells you to read the UI again.
+- `snapshot` and `find` print a `fingerprint` for each element. It's computed from the roles, identifiers, titles, descriptions, and static text of the element itself, its ancestors, and its siblings, plus the element's own subrole, and it doesn't include coordinates. For an element in a table row, it also covers the text in the rest of the row. When `click` and `paste` use `--path` or `--index`, they need `--fingerprint <fp>`. A missing fingerprint exits with code 2, and a mismatch exits with code 5 and tells you to read the UI again. If another element in the same window has the same fingerprint (such as two rows with the same text), `--path` and `--index` are refused with exit code 5.
 - If reading the accessibility tree hits `kAXErrorCannotComplete` or `kAXErrorInvalidUIElement`, the result is marked `incomplete: true` (traversal stops at the first `kAXErrorCannotComplete`). `click` and `paste` always refuse an `incomplete` result with exit code 5, even when `--index` is given.
 - `click` and `paste` share the same check for a unique match. If more than one element, app, or window matches, or traversal was truncated and no `--index` was given, the command refuses to run (exit code 5). Read-only commands keep the warning and continue when several things match.
 - When `click` and `paste` use `--path <path>`, they still need at least one check besides `--fingerprint` (`--role`, `--title`, or `--identifier` for `click`, and `--target-role`, `--target-title`, or `--target-identifier` for `paste`).
@@ -140,7 +140,7 @@ Every command supports `--json`. `tree`, `snapshot`, `find`, `click`, and `paste
 | 2 | Usage error, including unsupported options, extra positional arguments, and out-of-range values |
 | 3 | Missing Accessibility permission |
 | 4 | App not found (also applies to `windows --app`) |
-| 5 | No match (including `find --json` with no match), `--fingerprint` mismatch, `incomplete` tree read, or a `click`/`paste` target that isn't unique or was truncated without `--index` |
+| 5 | No match (including `find --json` with no match), `--fingerprint` mismatch or a fingerprint shared by two elements, `incomplete` tree read, or a `click`/`paste` target that isn't unique or was truncated without `--index` |
 | 6 | Action failed, for example the element doesn't support `AXPress`, the "Paste" menu item is disabled, or the frontmost/focus check before `paste` failed |
 | 7 | Action timed out and the outcome is unknown (`outcome: "unknown"`). The action may have taken effect, so read the UI again before deciding, and don't retry blindly |
 

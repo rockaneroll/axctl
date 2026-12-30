@@ -136,8 +136,7 @@ func requireFingerprintIfPositional(_ args: Arguments) throws {
     }
 }
 
-func verifyFingerprint(_ target: AXNode, args: Arguments) throws {
-    guard let expected = args.value("fingerprint"), !expected.isEmpty else { return }
+func checkFingerprint(_ target: AXNode, expected: String) throws {
     let actual = axFingerprint(target.element)
     guard actual == expected else {
         throw AXCtlError(
@@ -147,12 +146,34 @@ func verifyFingerprint(_ target: AXNode, args: Arguments) throws {
     }
 }
 
+/// Checks the target against --fingerprint. With --path or --index the fingerprint is the only proof
+/// that the position still means the same element, so it must also be unique.
+func verifyFingerprint(_ target: AXNode, args: Arguments, roots: [(AXUIElement, String)]) throws {
+    guard let expected = args.value("fingerprint"), !expected.isEmpty else { return }
+    try checkFingerprint(target, expected: expected)
+    guard args.has("path") || args.has("index") else { return }
+    let (twin, truncated) = try findFingerprintTwin(of: target, fingerprint: expected, roots: roots,
+                                                    maxNodes: try args.int("max-nodes", default: 20000, min: 1))
+    if let twin = twin {
+        throw AXCtlError(
+            "elements at \"\(target.path)\" and \"\(twin)\" have the same fingerprint \(expected), so --path and --index can't tell which one was meant; refusing to guess. Use filters that match only one element",
+            code: ExitCode.noMatch,
+            details: ["fingerprint": expected, "path": target.path, "same_fingerprint_path": twin])
+    }
+    if truncated {
+        stderrLine("axctl: warning: tree search was truncated; could not check every element for the same fingerprint")
+    }
+    // The search takes a moment, so compare once more before acting.
+    try checkFingerprint(target, expected: expected)
+}
+
 func runClick(_ args: Arguments) throws {
     try args.validate(allowedOptions: ["app", "pid", "window-id", "window-title", "path", "fingerprint", "role", "identifier", "title", "contains", "index", "max-depth", "max-nodes", "manual-ax", "dry-run", "confirm", "json"])
     try checkActionMode(args)
     try requireFingerprintIfPositional(args)
     try requireTrust()
     let app = try resolveTargetApp(args, strict: true)
+    let roots: [(AXUIElement, String)]
     let target: AXNode
     let matchCount: Int
     if let path = args.value("path") {
@@ -163,7 +184,7 @@ func runClick(_ args: Arguments) throws {
             throw AXCtlError("--path requires at least one of --role, --title, or --identifier to verify the target", code: ExitCode.usage)
         }
         let verifyQuery = ElementQuery(role: verifyRole, identifier: verifyID, title: verifyTitle, contains: args.value("contains"))
-        let roots = try searchRoots(args, app: app, strict: true)
+        roots = try searchRoots(args, app: app, strict: true)
         let candidate = try resolveElementByPath(path, roots: roots)
         guard verifyQuery.matches(candidate) else {
             throw AXCtlError("element at path \"\(path)\" did not match verification criteria", code: ExitCode.noMatch)
@@ -172,14 +193,14 @@ func runClick(_ args: Arguments) throws {
         matchCount = 1
     } else {
         let query = try queryFromArgs(args)
-        let roots = try searchRoots(args, app: app, strict: true)
+        roots = try searchRoots(args, app: app, strict: true)
         let (hits, truncated, incomplete) = searchApp(query: query, roots: roots,
                                           maxDepth: try args.int("max-depth", default: 40),
                                           maxNodes: try args.int("max-nodes", default: 20000, min: 1))
         target = try selectUniqueMatch(hits, truncated: truncated, incomplete: incomplete, args: args)
         matchCount = hits.count
     }
-    try verifyFingerprint(target, args: args)
+    try verifyFingerprint(target, args: args, roots: roots)
     let actions = axActions(target.element)
     guard actions.contains(kAXPressAction) else {
         throw AXCtlError(
@@ -379,7 +400,7 @@ func runPaste(_ args: Arguments) throws {
         targetNode = try selectUniqueMatch(hits, truncated: truncated, incomplete: incomplete, args: args)
     }
     if let target = targetNode {
-        try verifyFingerprint(target, args: args)
+        try verifyFingerprint(target, args: args, roots: roots)
     }
 
     if dryRun {

@@ -76,12 +76,13 @@ func runSnapshot(_ args: Arguments) throws {
     let (nodes, walkTruncated, walkIncomplete) = walkAX(selected.element, rootPath: selected.label, maxDepth: maxDepth, maxNodes: 20000)
     var entries: [SnapshotEntry] = []
     var omitted = 0
+    let rows = AXRowTextCache()
     for n in nodes {
         let actions = axActions(n.element)
         let label = snapshotLabel(n)
         guard snapshotKeeps(n, actions: actions, label: label) else { continue }
         if entries.count >= maxElements { omitted += 1; continue }
-        entries.append(SnapshotEntry(ref: "e\(entries.count + 1)", node: n, actions: actions, label: label, fingerprint: axFingerprint(n.element)))
+        entries.append(SnapshotEntry(ref: "e\(entries.count + 1)", node: n, actions: actions, label: label, fingerprint: axFingerprint(n.element, rows: rows)))
     }
     let title = axString(selected.element, kAXTitleAttribute)
     if args.json {

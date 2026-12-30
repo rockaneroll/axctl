@@ -17,9 +17,13 @@ final class UnfocusableTextField: NSTextField {
     override func becomeFirstResponder() -> Bool { false }
 }
 
-final class FixtureDelegate: NSObject, NSApplicationDelegate {
+final class FixtureDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private var mainWindow: NSWindow!
     private var protectedWindow: NSWindow!
+    private var tableWindow: NSWindow!
+    private var tableView: NSTableView!
+    private var tableActionLabel: NSTextField!
+    private var tableNames = ["File 1", "File 2", "Copy", "Copy"]
     private var statusLabel: NSTextField!
     private var dupLabel: NSTextField!
     private var inputA: NSTextField!
@@ -42,10 +46,12 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
         setupMenus()
         setupMainWindow()
         setupProtectedWindow()
+        setupTableWindow()
         setupSignalHandlers()
 
         mainWindow.makeKeyAndOrderFront(nil)
         protectedWindow.orderFront(nil)
+        tableWindow.orderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
         print("READY \(ProcessInfo.processInfo.processIdentifier)")
@@ -221,6 +227,69 @@ final class FixtureDelegate: NSObject, NSApplicationDelegate {
 
         window.contentView = content
         self.protectedWindow = window
+    }
+
+    /// A table whose row name and Delete button are in different cells.
+    private func setupTableWindow() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 610, y: 420, width: 340, height: 230),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "axctl Table Window"
+        window.setAccessibilityIdentifier("table-window")
+
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 230))
+
+        let action = NSTextField(labelWithString: "No Table Row Deleted")
+        action.frame = NSRect(x: 10, y: 198, width: 170, height: 22)
+        action.setAccessibilityIdentifier("table-action-label")
+        content.addSubview(action)
+        self.tableActionLabel = action
+
+        let insertBtn = NSButton(title: "Insert Table Row", target: self, action: #selector(insertTableRow))
+        insertBtn.frame = NSRect(x: 185, y: 193, width: 145, height: 32)
+        insertBtn.setAccessibilityIdentifier("insert-table-row-btn")
+        content.addSubview(insertBtn)
+
+        let table = NSTableView()
+        table.rowHeight = 28
+        for (id, width) in [("name", 170.0), ("action", 110.0)] {
+            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
+            column.width = CGFloat(width)
+            table.addTableColumn(column)
+        }
+        table.dataSource = self
+        table.delegate = self
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 340, height: 188))
+        scroll.documentView = table
+        content.addSubview(scroll)
+        self.tableView = table
+
+        window.contentView = content
+        self.tableWindow = window
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { tableNames.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        if tableColumn?.identifier.rawValue == "name" {
+            return NSTextField(labelWithString: tableNames[row])
+        }
+        return NSButton(title: "Delete", target: self, action: #selector(deleteTableRowClicked(_:)))
+    }
+
+    @objc private func insertTableRow() {
+        tableNames.insert("IMPORTANT", at: 0)
+        tableView.reloadData()
+    }
+
+    @objc private func deleteTableRowClicked(_ sender: NSButton) {
+        let row = tableView.row(for: sender)
+        guard row >= 0 else { return }
+        tableActionLabel.stringValue = "Deleted \(tableNames[row])"
+        NSAccessibility.post(element: tableActionLabel!, notification: .valueChanged)
     }
 
     private func setupSignalHandlers() {
