@@ -120,7 +120,7 @@ axctl watch --app TextEdit --timeout 2 --json
 ### 写操作与参数规则
 
 - `click` 和 `paste` 的 `--app` 只接受完全匹配（显示名、bundle id、可执行文件名或 pid，不分大小写）。只有部分匹配时以退出码 4 退出并列出候选 App。只读命令（`windows`、`tree`、`snapshot`、`find`、`watch`）仍允许部分匹配，但会在标准错误里写明实际匹配的 App 和 pid。
-- `snapshot` 和 `find` 为每个元素输出 `fingerprint`（根据元素本身、各级父元素和同级元素的角色、标识、标题、描述与静态文字计算，不含坐标）。`click` 和 `paste` 使用 `--path` 或 `--index` 时必须传入 `--fingerprint <fp>`；缺少时退出码 2，不一致时退出码 5 并提示重新读取。
+- `snapshot` 和 `find` 为每个元素输出 `fingerprint`（根据元素本身、各级父元素和同级元素的角色、标识、标题、描述与静态文字，以及元素本身的子角色计算，不含坐标；元素在表格行里时，还包括整行的文字）。`click` 和 `paste` 使用 `--path` 或 `--index` 时必须传入 `--fingerprint <fp>`；缺少时退出码 2，不一致时退出码 5 并提示重新读取。如果同一窗口里还有别的元素指纹相同（例如两行文字完全一样），使用 `--path` 或 `--index` 会以退出码 5 拒绝执行。
 - 读取无障碍树遇到 `kAXErrorCannotComplete` 或 `kAXErrorInvalidUIElement` 时，结果会标记 `incomplete: true`（遇到首个 `kAXErrorCannotComplete` 即停止遍历）。`click` 和 `paste` 遇到 `incomplete` 一律以退出码 5 拒绝，即使指定 `--index` 也会拒绝。
 - `click` 和 `paste` 共用同一套唯一匹配判断。匹配到多个元素、多个 App 或多个窗口，或者遍历被截断且未指定 `--index` 时，命令会拒绝执行（退出码 5）。只读命令遇到多个匹配时保留警告并继续。
 - `click` 和 `paste` 使用 `--path <path>` 时，除了 `--fingerprint`，仍需提供至少一个核对条件（`click` 为 `--role`、`--title` 或 `--identifier`，`paste` 为 `--target-role`、`--target-title` 或 `--target-identifier`）。
@@ -140,7 +140,7 @@ axctl watch --app TextEdit --timeout 2 --json
 | 2 | 参数错误，包括不支持的选项、多余位置参数和越界数值 |
 | 3 | 缺少辅助功能权限 |
 | 4 | 找不到 App（`windows --app` 同样适用） |
-| 5 | 没有匹配（包括 `find --json` 无匹配）、`--fingerprint` 不一致、树读取 `incomplete`，或 `click`/`paste` 目标不唯一/被截断且未指定 `--index` |
+| 5 | 没有匹配（包括 `find --json` 无匹配）、`--fingerprint` 不一致或有两个元素指纹相同、树读取 `incomplete`，或 `click`/`paste` 目标不唯一/被截断且未指定 `--index` |
 | 6 | 动作失败，例如元素不支持 `AXPress`、"粘贴"菜单项被禁用，或 `paste` 前台/焦点核对失败 |
 | 7 | 动作超时结果未知（`outcome: "unknown"`），动作可能已生效，先重新读取界面再决定，不要直接重试 |
 
